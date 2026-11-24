@@ -233,7 +233,9 @@ class LogosMessagingExperiment(BaseExperiment[ExpConfig]):
             )
             event["status"] = status
             if status == 200:
-                event["requestId"] = json.loads(text)["requestId"]
+                reply = json.loads(text)
+                key = "messageHash" if "messageHash" in reply else "requestId"
+                event[key] = reply[key]
             else:
                 event["error"] = text
         except (*REQUEST_ERRORS, KeyError) as e:
