@@ -67,6 +67,8 @@ class ExpConfig(BaseModel):
     post_publish_dwell: NonNegativeFloat = 60
     content_topic: str = "/dst/1/messaging/proto"
     log_level: LogLevel = "INFO"
+    quic_support: bool = True
+    """`--quic-support=false` on every node when off."""
     image: Image = Field(
         default_factory=lambda: Image.from_str(
             "radiken/nwaku-pr@sha256:ecf351ff02e1770cd7d5a0a9717d08b867983d8086f442f46fb3247da6269918"
@@ -101,6 +103,14 @@ class MessagingBridge(Bridge):
         ]
 
 
+def common_args(config: ExpConfig) -> dict:
+    """Arguments every node gets."""
+    args = {"--log-level": config.log_level}
+    if not config.quic_support:
+        args["--quic-support"] = False
+    return args
+
+
 def build_bootstrap(namespace: str, config: ExpConfig) -> V1Deployable:
     return (
         WakuStatefulSetBuilder()
@@ -109,7 +119,7 @@ def build_bootstrap(namespace: str, config: ExpConfig) -> V1Deployable:
         )
         .with_bootstrap(CMD_TYPE)
         .with_env("SERVICE", "zerotesting-bootstrap")
-        .with_args({"--log-level": config.log_level, "--filter": False}, on_duplicate="replace")
+        .with_args({**common_args(config), "--filter": False}, on_duplicate="replace")
         .with_binary(LOGOS_DELIVERY_BINARY)
         .with_image(config.image)
         .build()
@@ -125,7 +135,7 @@ def node_builder(
         .with_regression(CMD_TYPE, config.num_bootstrap_nodes)
         .with_env("SERVICE", "zerotesting-bootstrap")
         .with_env("RELAY_MSG_INFO_LOGS", "1")
-        .with_args({"--log-level": config.log_level, **args}, on_duplicate="replace")
+        .with_args({**common_args(config), **args}, on_duplicate="replace")
     )
 
 
