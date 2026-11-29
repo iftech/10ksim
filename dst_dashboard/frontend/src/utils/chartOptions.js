@@ -14,6 +14,7 @@ export function formatBytesPerSec(value) {
 
 const FORMATTERS = {
     __BYTES_FORMATTER__: (value) => formatBytesPerSec(value),
+    __BYTES_SIZE_FORMATTER__: (value) => formatBytes(value),
     __MS_FORMATTER__: (value) => {
         if (value >= 1000) return (value / 1000).toFixed(2) + ' s';
         return value.toFixed(2) + ' ms';
@@ -41,7 +42,29 @@ function injectFormatters(option) {
     if (tooltipMarker && FORMATTERS[tooltipMarker]) {
         option.tooltip.valueFormatter = FORMATTERS[tooltipMarker];
     }
+    if (option.tooltip?.formatter === '__BAND_TOOLTIP__') {
+        option.tooltip.formatter = bandTooltip(option.tooltip.valueFormatter);
+    }
     return option;
+}
+
+function bandTooltip(valueFormatter) {
+    const format = valueFormatter || ((value) => String(value));
+    return (params) => {
+        const list = Array.isArray(params) ? params : [params];
+        if (!list.length) return '';
+        const get = (name) => list.find((p) => p.seriesName === name)?.value?.[1];
+        const low = get('p5');
+        const width = get('p5 to p95');
+        const rows = [
+            ['median', get('median')],
+            ['p95', low != null && width != null ? low + width : null],
+            ['p5', low],
+        ];
+        const time = new Date(list[0].value[0]).toLocaleTimeString();
+        const lines = rows.map(([name, v]) => `${name}: <b>${v == null ? '-' : format(v)}</b>`);
+        return [time, ...lines].join('<br/>');
+    };
 }
 
 const CHART_PALETTES = {

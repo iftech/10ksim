@@ -3,10 +3,11 @@ from pathlib import Path
 
 import pytest
 
+from dst_dashboard.config.data_structures import PanelConfig
 from src.analysis.post_run import fetch
 from src.analysis.post_run import publish as publish_module
 from src.analysis.post_run.metrics import run_scrape_config
-from src.analysis.post_run.publish import PublishError, experiment_body, publish
+from src.analysis.post_run.publish import PublishError, experiment_body, publish, run_panels
 
 EXP = {
     "experiment": {"name": "nimlibp2p"},
@@ -223,3 +224,23 @@ def test_only_runs_with_a_stable_window_from_clean_pushed_code_are_published(
     publish_module.publish_run_metrics({**EXP, "results": results, "code": code}, Path("run"))
 
     assert bool(posted) is published
+
+
+def test_panels_cover_the_stored_datasets_on_relay_nodes_and_keep_every_key():
+    exp = EXP | {
+        "stack": {"stateful_sets": ["bootstrap", "pod"], "nodes_per_statefulset": [1, 1000]}
+    }
+    stored = ["received", "libp2p_peers", "libp2p_network_bytes_total", "mesh-peers"]
+
+    panels = run_panels(exp, stored)
+
+    assert {p["dataset"] for p in panels} == {
+        "received",
+        "libp2p_peers",
+        "libp2p_network_bytes_total",
+    }
+    for panel in panels:
+        assert PanelConfig(**panel).model_dump(exclude_unset=True) == panel
+        pods = panel["transform"]["filter"].get("pod") or panel["transform"]["filter"]["pod_name"]
+        assert re.search(pods, "pod-999") and not re.search(pods, "bootstrap-0")
+    assert next(p for p in panels if p["type"] == "bar")["style"]["yMax"] == 1000

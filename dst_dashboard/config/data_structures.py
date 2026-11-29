@@ -67,6 +67,9 @@ class PanelTransform(BaseModel):
     y: Optional[str] = None
     top: Optional[int] = None  # Top N by average value
     firstN: Optional[int] = None  # First N items (no sorting)
+    filter: Optional[Dict[str, str]] = None  # Keep rows whose field matches each regex
+    orderBy: Optional[str] = None  # Bar: groups ordered by this field's smallest value
+    rate: bool = False  # Band: per-second rate of a counter, per series
 
 
 class PanelStyle(BaseModel):
@@ -84,7 +87,7 @@ class PanelStyle(BaseModel):
 class PanelConfig(BaseModel):
     name: str
     title: str
-    type: Literal["boxplot", "timeseries", "histogram", "bar", "table"]
+    type: Literal["boxplot", "timeseries", "histogram", "bar", "table", "cdf", "band"]
     dataset: str  # References dataset by name
     transform: PanelTransform
     style: Optional[PanelStyle] = None

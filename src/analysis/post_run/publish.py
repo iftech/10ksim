@@ -63,6 +63,38 @@ LOG_FIELDS = {
     },
 }
 SUMMARY = Path("analysis_data/summary")
+NODE_BANDS = [
+    (
+        "mesh-size",
+        "Mesh size per node",
+        "libp2p_gossipsub_peers_per_topic_mesh",
+        {},
+        {"yLabel": "Mesh peers"},
+    ),
+    ("connected-peers", "Connected peers per node", "libp2p_peers", {}, {"yLabel": "Peers"}),
+    (
+        "bandwidth-in",
+        "libp2p bandwidth in per node",
+        "libp2p_network_bytes_total",
+        {"filter": {"direction": "^in$"}, "rate": True},
+        {"yUnit": "bytes/s"},
+    ),
+    (
+        "bandwidth-out",
+        "libp2p bandwidth out per node",
+        "libp2p_network_bytes_total",
+        {"filter": {"direction": "^out$"}, "rate": True},
+        {"yUnit": "bytes/s"},
+    ),
+    (
+        "cpu",
+        "CPU per node",
+        "container_cpu_usage_seconds_total",
+        {"rate": True},
+        {"yLabel": "Cores"},
+    ),
+    ("memory", "Memory per node", "container_memory_working_set_bytes", {}, {"yUnit": "bytes"}),
+]
 UNCHANGED = "unchanged"
 UNCHANGED_RULE = (
     "A whole-run metric that every pod of the run reports with the same labels and value for the "
@@ -243,6 +275,73 @@ def log_datasets(exp: dict) -> List[dict]:
     ]
 
 
+def run_panels(exp: dict, datasets: List[str]) -> List[dict]:
+    """A nim-libp2p run's standard panels, for the datasets it stores; bootstrap nodes left out."""
+    if not exp["experiment"]["name"].startswith(LOG_EXPERIMENTS):
+        return []
+    stack = exp["stack"]
+    node_sets = [
+        (name, count)
+        for name, count in zip(stack["stateful_sets"], stack["nodes_per_statefulset"])
+        if "bootstrap" not in name
+    ]
+    pods = f"^({'|'.join(name for name, _ in node_sets)})-[0-9]+$"
+    panels = [
+        (
+            "latency-cdf",
+            "Delivery latency",
+            "cdf",
+            "received",
+            {"value": "delayMs", "filter": {"pod_name": pods}},
+            {"xLabel": "Delivery latency (ms)", "yLabel": "Share of deliveries"},
+        ),
+        (
+            "nodes-reached",
+            "Nodes reached per message",
+            "bar",
+            "received",
+            {
+                "groupBy": "msgId",
+                "value": "pod_name",
+                "orderBy": "sentAt",
+                "filter": {"pod_name": pods},
+            },
+            {
+                "xLabel": "Message, in publish order",
+                "yLabel": "Nodes",
+                "yMin": 0,
+                "yMax": sum(count for _, count in node_sets),
+            },
+        ),
+    ] + [
+        (
+            name,
+            title,
+            "band",
+            dataset,
+            {"x": "timestamp", "y": "value"}
+            | extra
+            | {"filter": {"pod": pods} | extra.get("filter", {})},
+            style,
+        )
+        for name, title, dataset, extra, style in NODE_BANDS
+    ]
+    return [
+        {
+            "name": name,
+            "title": title,
+            "type": kind,
+            "dataset": dataset,
+            "transform": transform,
+            "style": style,
+            "publish": True,
+        }
+        | ({"echarts_options": {"xAxis": {"axisLabel": {"show": False}}}} if kind == "bar" else {})
+        for name, title, kind, dataset, transform, style in panels
+        if dataset in datasets
+    ]
+
+
 def run_files(run: Path) -> dict:
     """The run's events, without experiment dumps and per-message sends, and its deployed specs."""
     events = run / "events.log"
@@ -265,6 +364,7 @@ def experiment_body(
     label: Optional[str] = None,
     extra: List[dict] = (),
     metadata: Optional[dict] = None,
+    panels: List[dict] = (),
 ) -> dict:
     """The scraped metrics over the stable window, as the local CSVs, then `extra` datasets."""
     stack = exp.get("stack", {})
@@ -286,7 +386,7 @@ def experiment_body(
         | (metadata or {}),
         "datasets": [metric_dataset(metric, config) for metric in config.metrics_to_scrape]
         + list(extra),
-        "panels": [],
+        "panels": list(panels),
         "publish": False,
     }
 
@@ -297,7 +397,8 @@ def run_body(exp: dict, run: Path) -> dict:
     datasets, unchanged = run_datasets(exp, node_metrics(exp, config.url), config.url)
     metadata = run_files(run) | {UNCHANGED: {"rule": UNCHANGED_RULE, "metrics": unchanged}}
     extra = datasets + log_datasets(exp)
-    return experiment_body(exp, config, run.name, scrape_label(run), extra, metadata)
+    panels = run_panels(exp, [dataset["name"] for dataset in extra])
+    return experiment_body(exp, config, run.name, scrape_label(run), extra, metadata, panels)
 
 
 def expected_rows(body: dict, run: Path) -> Dict[str, int]:
