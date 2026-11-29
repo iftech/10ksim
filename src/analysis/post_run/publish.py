@@ -52,6 +52,12 @@ POD_METRICS = ["container_network_receive_bytes_total", "container_network_trans
 KUBE_METRICS = {"kube_pod_info": ["node"], "kube_pod_start_time": []}
 # The dashboard parses only the nimlibp2p tracer's log lines.
 LOG_EXPERIMENTS = "nimlibp2p"
+MUXERS = {"quic": "QUIC", "yamux": "Yamux", "mplex": "Mplex"}
+SHAPING = {
+    "network_delay": "{} ms delay",
+    "network_bandwidth_mbit": "{} Mbit/s",
+    "network_loss_pct": "{}% loss",
+}
 LOG_FIELDS = {
     "sent": {"timestamp": "datetime", "msgId": "integer", "pod_name": "string"},
     "received": {
@@ -133,6 +139,24 @@ def metric_dataset(metric: MetricToScrape, config: ScrapeConfig) -> dict:
 
 def run_title(run_name: str, config: ScrapeConfig) -> str:
     return f"{run_name} {config.start:%Y-%m-%d %H:%M}"
+
+
+def display_title(exp: dict, run_name: str) -> str:
+    """A readable title from a nimlibp2p run's params, else the run name."""
+    params = exp.get("params", {})
+    if not exp["experiment"]["name"].startswith(LOG_EXPERIMENTS) or "image" not in params:
+        return run_name
+    version = params["image"].rsplit("/", 1)[-1].partition(":")[2]
+    muxer = params.get("muxer", "")
+    size = params.get("message_size_bytes", 0)
+    size_text = f"{size / 1000:g} KB" if size >= 1000 else f"{size} B"
+    nodes = params.get("num_relay_nodes")
+    parts = [
+        f"{version} {MUXERS.get(muxer, muxer)}".strip(),
+        f"{size_text} messages" if size else "",
+        f"{nodes} nodes" if nodes else "",
+    ] + [text.format(params[key]) for key, text in SHAPING.items() if params.get(key)]
+    return ", ".join(filter(None, parts))
 
 
 def scrape_label(run: Path) -> Optional[str]:
@@ -370,6 +394,7 @@ def experiment_body(
     stack = exp.get("stack", {})
     return {
         "title": run_title(run_name, config),
+        "display_title": display_title(exp, run_name),
         "family": exp["experiment"]["name"],
         "date": f"{config.start:%Y-%m-%d}",
         "docker_image": exp.get("params", {}).get("image"),

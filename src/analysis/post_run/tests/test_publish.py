@@ -6,7 +6,13 @@ import pytest
 from src.analysis.post_run import fetch
 from src.analysis.post_run import publish as publish_module
 from src.analysis.post_run.metrics import run_scrape_config
-from src.analysis.post_run.publish import PublishError, experiment_body, publish, run_panels
+from src.analysis.post_run.publish import (
+    PublishError,
+    display_title,
+    experiment_body,
+    publish,
+    run_panels,
+)
 
 EXP = {
     "experiment": {"name": "nimlibp2p"},
@@ -242,3 +248,26 @@ def test_panels_cover_the_stored_datasets_on_relay_nodes():
         pods = panel["transform"]["filter"].get("pod") or panel["transform"]["filter"]["pod_name"]
         assert re.search(pods, "pod-999") and not re.search(pods, "bootstrap-0")
     assert next(p for p in panels if p["type"] == "bar")["style"]["yMax"] == 1000
+
+
+@pytest.mark.parametrize(
+    "name, params, title",
+    [
+        (
+            "nimlibp2p",
+            {"image": "regression-node:v2.5.0", "muxer": "quic", "message_size_bytes": 1000}
+            | {"num_relay_nodes": 1000, "network_delay": 50, "network_bandwidth_mbit": 50}
+            | {"network_loss_pct": 0},
+            "v2.5.0 QUIC, 1 KB messages, 1000 nodes, 50 ms delay, 50 Mbit/s",
+        ),
+        (
+            "nimlibp2p-degraded",
+            {"image": "regression-node:v2.5.0", "muxer": "yamux", "message_size_bytes": 50000}
+            | {"num_relay_nodes": 1000, "network_delay": 200, "network_loss_pct": 1},
+            "v2.5.0 Yamux, 50 KB messages, 1000 nodes, 200 ms delay, 1% loss",
+        ),
+        ("logos-messaging", {"image": "nwaku:v0.41.0"}, "run"),
+    ],
+)
+def test_display_title_reads_the_run_params(name, params, title):
+    assert display_title({"experiment": {"name": name}, "params": params}, "run") == title

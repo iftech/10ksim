@@ -100,6 +100,7 @@ class PanelConfig(BaseModel):
 class ExperimentConfig(BaseModel):
     id: Optional[str] = None  # Server-assigned on create; ignored if sent by the client
     title: str
+    display_title: Optional[str] = None  # Shown in the UI; title stays the unique key
     family: str
     description: Optional[str] = None  # Experiment description
     metadata: Dict[str, Any]  # Flexible metadata from 10ksim
