@@ -257,8 +257,8 @@ def test_panels_cover_the_stored_datasets_on_relay_nodes():
             "nimlibp2p",
             {"image": "regression-node:v2.5.0", "muxer": "quic", "message_size_bytes": 1000}
             | {"num_relay_nodes": 1000, "network_delay": 50, "network_bandwidth_mbit": 50}
-            | {"network_loss_pct": 0},
-            "v2.5.0 QUIC, 1 KB messages, 1000 nodes, 50 ms delay, 50 Mbit/s",
+            | {"network_loss_pct": 0, "max_connections": 1100},
+            "v2.5.0 QUIC, 1 KB messages, 1000 nodes, cap 1100, 50 ms delay, 50 Mbit/s",
         ),
         (
             "nimlibp2p-degraded",

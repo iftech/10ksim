@@ -150,11 +150,12 @@ def display_title(exp: dict, run_name: str) -> str:
     muxer = params.get("muxer", "")
     size = params.get("message_size_bytes", 0)
     size_text = f"{size / 1000:g} KB" if size >= 1000 else f"{size} B"
-    nodes = params.get("num_relay_nodes")
+    nodes, cap = params.get("num_relay_nodes"), params.get("max_connections")
     parts = [
         f"{version} {MUXERS.get(muxer, muxer)}".strip(),
         f"{size_text} messages" if size else "",
         f"{nodes} nodes" if nodes else "",
+        f"cap {cap}" if cap else "",
     ] + [text.format(params[key]) for key, text in SHAPING.items() if params.get(key)]
     return ", ".join(filter(None, parts))
 
