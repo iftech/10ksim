@@ -1,10 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import axios from 'axios';
 import { API_BASE_URL } from '../config';
 import { useTheme } from '../context/ThemeContext';
 import ChartPanel from '../components/ChartPanel';
 import PageLoader from '../components/PageLoader';
+import RunSummary from '../components/RunSummary';
+
+const utcMs = (stamp) => Date.parse(`${stamp.replace(' ', 'T')}Z`);
+const clock = (ms) => new Date(ms).toLocaleTimeString();
+
+// Publishing start and end from the run's events, in ms.
+function publishingWindow(events = []) {
+    const at = (name) => events.find((e) => e.event === name)?.timestamp;
+    const start = at('start_messages');
+    const end = at('publisher_messages_finished');
+    return start && end ? { start: utcMs(start), end: utcMs(end) } : null;
+}
 
 function ExperimentPage() {
     const { experimentId } = useParams();
@@ -12,6 +24,8 @@ function ExperimentPage() {
     const [experiment, setExperiment] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const publishing = useMemo(() => publishingWindow(experiment?.metadata?.events), [experiment]);
+    const summary = experiment?.metadata?.summary;
 
     useEffect(() => {
         axios
@@ -98,6 +112,16 @@ function ExperimentPage() {
             </div>
 
             <div className="bg-base-300 px-4 lg:px-8 py-12">
+                {summary && Object.keys(summary).length > 0 && (
+                    <div className="max-w-7xl mx-auto mb-6">
+                        <RunSummary metadata={experiment.metadata} />
+                    </div>
+                )}
+                {publishing && experiment.panels.length > 0 && (
+                    <p className="max-w-7xl mx-auto mb-4 text-sm text-base-content-tertiary">
+                        Time charts shade the publishing window, {clock(publishing.start)} to {clock(publishing.end)}.
+                    </p>
+                )}
                 <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
                     {experiment.panels.map((panelMeta) => (
                         <ChartPanel
@@ -105,6 +129,7 @@ function ExperimentPage() {
                             experimentId={experimentId}
                             panelMeta={panelMeta}
                             isDark={isDark}
+                            timeWindow={publishing}
                         />
                     ))}
                 </div>

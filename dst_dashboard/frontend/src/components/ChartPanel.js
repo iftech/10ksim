@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../config';
 import { useInView } from '../hooks/useInView';
-import { buildChartOption } from '../utils/chartOptions';
+import { buildChartOption, withTimeWindow } from '../utils/chartOptions';
 
 const ReactECharts = lazy(() => import('echarts-for-react'));
 
@@ -19,7 +19,7 @@ function ChartSkeleton() {
 // Each panel only knows its own name/title upfront (from the experiment's panel
 // list). The actual chart data + option is fetched independently, in parallel
 // with any other panel, the moment this card scrolls near the viewport.
-function ChartPanel({ experimentId, panelMeta, isDark }) {
+function ChartPanel({ experimentId, panelMeta, isDark, timeWindow }) {
     const [ref, inView] = useInView();
     const [panelData, setPanelData] = useState(null);
     const [error, setError] = useState(null);
@@ -43,8 +43,11 @@ function ChartPanel({ experimentId, panelMeta, isDark }) {
     }, [inView, experimentId, panelMeta.name]);
 
     const option = useMemo(
-        () => (panelData?.option ? buildChartOption(panelData.option, isDark) : null),
-        [panelData, isDark]
+        () =>
+            panelData?.option
+                ? withTimeWindow(buildChartOption(panelData.option, isDark), timeWindow, isDark)
+                : null,
+        [panelData, isDark, timeWindow]
     );
 
     return (
