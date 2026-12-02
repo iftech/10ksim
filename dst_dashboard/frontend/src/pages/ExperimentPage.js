@@ -5,6 +5,7 @@ import { API_BASE_URL } from '../config';
 import { useTheme } from '../context/ThemeContext';
 import ChartPanel from '../components/ChartPanel';
 import PageLoader from '../components/PageLoader';
+import ReplaySection from '../components/ReplaySection';
 import RunSummary from '../components/RunSummary';
 
 const utcMs = (stamp) => Date.parse(`${stamp.replace(' ', 'T')}Z`);
@@ -26,6 +27,7 @@ function ExperimentPage() {
     const [error, setError] = useState(null);
     const publishing = useMemo(() => publishingWindow(experiment?.metadata?.events), [experiment]);
     const summary = experiment?.metadata?.summary;
+    const stored = new Set((experiment?.datasets || []).map((d) => d.name));
 
     useEffect(() => {
         axios
@@ -133,6 +135,11 @@ function ExperimentPage() {
                         />
                     ))}
                 </div>
+                {stored.has('sent') && stored.has('received') && (
+                    <div className="max-w-7xl mx-auto mt-6">
+                        <ReplaySection experimentId={experimentId} />
+                    </div>
+                )}
             </div>
         </div>
     );
