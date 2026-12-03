@@ -220,7 +220,7 @@ def settings_reliability(line: str) -> Optional[str]:
 
 
 def relay_statefulsets(metadata: dict) -> List[Tuple[str, int]]:
-    """Statefulsets of the messaging nodes and their sizes. Bootstrap and Store nodes have no API."""
+    """Statefulsets of the Messaging API nodes (relays and Edge) and their sizes."""
     stack = metadata["stack"]
     return [
         (name, count)

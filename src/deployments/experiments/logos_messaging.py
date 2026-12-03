@@ -84,8 +84,6 @@ class ExpConfig(BaseModel):
     def check_store_nodes(self):
         if self.reliability and not self.num_store_nodes:
             raise ValueError("reliability needs Store nodes")
-        if self.num_edge_nodes and not self.num_store_nodes:
-            raise ValueError("Edge nodes need a Store peer to report PartiallyConnected")
         return self
 
 
