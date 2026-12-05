@@ -7,11 +7,27 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from typing import Any, Dict, List
 
+import numpy as np
+import pandas as pd
+
 from dst_dashboard.config.data_structures import DashboardFullConfig, ExperimentConfig, PanelConfig
 from dst_dashboard.processors.dataset_processor import DatasetProcessor
 from dst_dashboard.storage.db import DSTDatabase
 
 logger = logging.getLogger(__name__)
+
+UNIT_FORMATTERS = {
+    "bytes": "__BYTES_SIZE_FORMATTER__",
+    "bytes/s": "__BYTES_FORMATTER__",
+    "bps": "__BYTES_FORMATTER__",
+    "ms": "__MS_FORMATTER__",
+    "seconds": "__SECONDS_FORMATTER__",
+    "percent": "__PERCENT_FORMATTER__",
+    "number": "__NUMBER_FORMATTER__",
+}
+CDF_POINTS = 2000
+BAND_COLOR = "#5470c6"
+BAND_FILL = "rgba(84, 112, 198, 0.2)"
 
 
 def deep_merge(base: Dict, override: Dict) -> Dict:
@@ -436,26 +452,240 @@ class PanelProcessor(DatasetProcessor):
                 option["yAxis"]["max"] = panel_config.style.yMax
 
             # Add auto-formatting based on unit type
-            if panel_config.style.yUnit in ["bytes", "bytes/s", "bps"]:
-                option["yAxis"]["axisLabel"]["formatter"] = "__BYTES_FORMATTER__"
-                option["tooltip"]["valueFormatter"] = "__BYTES_FORMATTER__"
-            elif panel_config.style.yUnit == "ms":
-                option["yAxis"]["axisLabel"]["formatter"] = "__MS_FORMATTER__"
-                option["tooltip"]["valueFormatter"] = "__MS_FORMATTER__"
-            elif panel_config.style.yUnit == "seconds":
-                option["yAxis"]["axisLabel"]["formatter"] = "__SECONDS_FORMATTER__"
-                option["tooltip"]["valueFormatter"] = "__SECONDS_FORMATTER__"
-            elif panel_config.style.yUnit == "percent":
-                option["yAxis"]["axisLabel"]["formatter"] = "__PERCENT_FORMATTER__"
-                option["tooltip"]["valueFormatter"] = "__PERCENT_FORMATTER__"
-            elif panel_config.style.yUnit == "number":
-                option["yAxis"]["axisLabel"]["formatter"] = "__NUMBER_FORMATTER__"
-                option["tooltip"]["valueFormatter"] = "__NUMBER_FORMATTER__"
+            if panel_config.style.yUnit in UNIT_FORMATTERS:
+                option["yAxis"]["axisLabel"]["formatter"] = UNIT_FORMATTERS[
+                    panel_config.style.yUnit
+                ]
+                option["tooltip"]["valueFormatter"] = UNIT_FORMATTERS[panel_config.style.yUnit]
 
         # Merge user-provided ECharts options (if any)
         if panel_config.echarts_options:
             option = deep_merge(option, panel_config.echarts_options)
 
+        return option
+
+    def _apply_filter(
+        self, data: List[Dict[str, Any]], panel_config: PanelConfig
+    ) -> List[Dict[str, Any]]:
+        """Keep the rows whose fields match every regex in the transform's filter."""
+        if not panel_config.transform or not panel_config.transform.filter:
+            return data
+        patterns = {field: re.compile(p) for field, p in panel_config.transform.filter.items()}
+        return [
+            row
+            for row in data
+            if all(p.search(str(row.get(field, ""))) for field, p in patterns.items())
+        ]
+
+    def _chart_option(
+        self, panel_config: PanelConfig, x_axis: Dict, y_axis: Dict, series: List[Dict]
+    ) -> Dict[str, Any]:
+        """The common option for the cdf, bar and band panels, with style and overrides applied."""
+        axis = {
+            "axisLabel": {"color": "#475651", "fontSize": 11},
+            "axisTick": {"show": False},
+            "nameTextStyle": {"color": "#475651", "fontSize": 11},
+        }
+        option = {
+            "backgroundColor": "transparent",
+            "title": {"text": panel_config.title, "left": "center", "top": 10},
+            "tooltip": {
+                "trigger": "axis",
+                "axisPointer": {
+                    "type": "line",
+                    "lineStyle": {"color": "#b8bdb8", "type": "dashed"},
+                },
+                "borderWidth": 1,
+                "textStyle": {"fontSize": 12},
+                "confine": True,
+            },
+            "legend": {"show": False, "bottom": 5, "left": "center", "icon": "roundRect"},
+            "toolbox": {
+                "show": True,
+                "feature": {
+                    "dataZoom": {
+                        "yAxisIndex": "none",
+                        "title": {"zoom": "Area Zoom", "back": "Reset"},
+                    },
+                    "restore": {"title": "Restore"},
+                    "saveAsImage": {"title": "Save"},
+                },
+                "top": 10,
+                "right": 20,
+            },
+            "dataZoom": [{"type": "inside", "xAxisIndex": 0, "filterMode": "none"}],
+            "grid": {
+                "left": "3%",
+                "right": "4%",
+                "bottom": "50px",
+                "top": "60px",
+                "containLabel": True,
+            },
+            "xAxis": deep_merge(
+                axis
+                | {
+                    "axisLine": {"lineStyle": {"color": "#b8bdb8"}},
+                    "nameLocation": "middle",
+                    "nameGap": 28,
+                },
+                x_axis,
+            ),
+            "yAxis": deep_merge(
+                axis
+                | {
+                    "type": "value",
+                    "axisLine": {"show": False},
+                    "nameTextStyle": {"color": "#475651", "fontSize": 11, "align": "left"},
+                    "splitLine": {"lineStyle": {"color": "#eceee4"}},
+                },
+                y_axis,
+            ),
+            "series": series,
+        }
+        style = panel_config.style
+        if style:
+            if style.xLabel:
+                option["xAxis"]["name"] = style.xLabel
+            if style.yLabel:
+                option["yAxis"]["name"] = style.yLabel
+            if style.yMin is not None:
+                option["yAxis"]["min"] = style.yMin
+            if style.yMax is not None:
+                option["yAxis"]["max"] = style.yMax
+            if style.yUnit in UNIT_FORMATTERS:
+                option["yAxis"]["axisLabel"]["formatter"] = UNIT_FORMATTERS[style.yUnit]
+                option["tooltip"]["valueFormatter"] = UNIT_FORMATTERS[style.yUnit]
+        if panel_config.echarts_options:
+            option = deep_merge(option, panel_config.echarts_options)
+        return option
+
+    def _transform_to_cdf(
+        self, data: List[Dict[str, Any]], panel_config: PanelConfig
+    ) -> Dict[str, Any]:
+        """Cumulative share of rows per value; values <= 0 count but are off the log axis."""
+        field = panel_config.transform.value
+        if not field:
+            raise ValueError("CDF requires 'value' in transform")
+        values = np.array([float(row[field]) for row in data if row.get(field) is not None])
+        if not values.size:
+            raise ValueError(f"No '{field}' values for the CDF")
+        xs, counts = np.unique(values, return_counts=True)
+        shares = np.cumsum(counts) / values.size
+        xs, shares = xs[xs > 0], shares[xs > 0]
+        if not xs.size:
+            raise ValueError(f"No positive '{field}' values for the log axis")
+        if xs.size > CDF_POINTS:
+            levels = np.linspace(shares[0], 1, CDF_POINTS)
+            keep = np.unique(np.searchsorted(shares, levels).clip(max=xs.size - 1))
+            xs, shares = xs[keep], shares[keep]
+        series = [
+            {
+                "name": panel_config.title,
+                "type": "line",
+                "step": "end",
+                "symbol": "none",
+                "data": [[float(x), round(float(y), 5)] for x, y in zip(xs, shares)],
+                "lineStyle": {"width": 2, "color": BAND_COLOR},
+                "itemStyle": {"color": BAND_COLOR},
+            }
+        ]
+        return self._chart_option(
+            panel_config,
+            {
+                "type": "log",
+                "min": "dataMin",
+                "max": "dataMax",
+                "splitLine": {"show": False},
+                "axisPointer": {"label": {"precision": 1}},
+            },
+            {"min": 0, "max": 1},
+            series,
+        )
+
+    def _transform_to_bar(
+        self, data: List[Dict[str, Any]], panel_config: PanelConfig
+    ) -> Dict[str, Any]:
+        """One bar per groupBy value: distinct `value`s in the group, or its row count."""
+        transform = panel_config.transform
+        if not transform.groupBy:
+            raise ValueError("Bar requires 'groupBy' in transform")
+        df = pd.DataFrame(data)
+        if transform.groupBy not in df:
+            raise ValueError(f"No '{transform.groupBy}' field for the bar chart")
+        df = df.dropna(subset=[transform.groupBy])
+        df[transform.groupBy] = df[transform.groupBy].astype(str)
+        groups = df.groupby(transform.groupBy)
+        heights = groups[transform.value].nunique() if transform.value else groups.size()
+        order = (
+            groups[transform.orderBy].min().sort_values().index
+            if transform.orderBy
+            else heights.index.sort_values()
+        )
+        series = [
+            {
+                "name": panel_config.title,
+                "type": "bar",
+                "data": [int(heights[key]) for key in order],
+                "barCategoryGap": "10%",
+                "itemStyle": {"color": BAND_COLOR},
+            }
+        ]
+        option = self._chart_option(
+            panel_config, {"type": "category", "data": list(order)}, {}, series
+        )
+        option["tooltip"]["axisPointer"] = {"type": "shadow"}
+        return option
+
+    def _transform_to_band(
+        self, data: List[Dict[str, Any]], panel_config: PanelConfig
+    ) -> Dict[str, Any]:
+        """Median and p5 to p95 of `y` across rows at each `x`, of per-series rates if `rate`."""
+        transform = panel_config.transform
+        if not transform.x or not transform.y:
+            raise ValueError("Band requires 'x' and 'y' in transform")
+        df = pd.DataFrame(data).dropna(subset=[transform.x, transform.y])
+        labels = [c for c in df.columns if c not in (transform.x, transform.y)]
+        df["_t"] = pd.to_datetime(df[transform.x], utc=True)
+        df["_v"] = df[transform.y].astype(float)
+        if transform.rate:
+            df = df.sort_values("_t")
+            per_series = df.groupby(labels, dropna=False) if labels else df.groupby(lambda _: 0)
+            df["_v"] = per_series["_v"].diff() / per_series["_t"].diff().dt.total_seconds()
+            df = df[df["_v"] >= 0]
+        if df.empty:
+            raise ValueError("No values for the band")
+        bands = df.groupby("_t")["_v"].quantile([0.05, 0.5, 0.95]).unstack()
+        ms = (bands.index.astype("int64") // 10**6).tolist()
+        low, median, high = (bands[q].tolist() for q in (0.05, 0.5, 0.95))
+        sig = lambda v: float(f"{v:.4g}")
+        line = {"type": "line", "symbol": "none", "lineStyle": {"opacity": 0}}
+        series = [
+            line | {"name": "p5", "stack": "band", "data": [[t, sig(v)] for t, v in zip(ms, low)]},
+            line
+            | {
+                "name": "p5 to p95",
+                "stack": "band",
+                "data": [[t, sig(h - l)] for t, l, h in zip(ms, low, high)],
+                "areaStyle": {"color": BAND_FILL},
+                "itemStyle": {"color": BAND_FILL},
+            },
+            {
+                "name": "median",
+                "type": "line",
+                "symbol": "none",
+                "data": [[t, sig(v)] for t, v in zip(ms, median)],
+                "lineStyle": {"width": 2, "color": BAND_COLOR},
+                "itemStyle": {"color": BAND_COLOR},
+            },
+        ]
+        option = self._chart_option(
+            panel_config,
+            {"type": "time", "axisLabel": {"formatter": "{HH}:{mm}"}, "splitLine": {"show": False}},
+            {},
+            series,
+        )
+        option["legend"] |= {"show": True, "data": ["median", "p5 to p95"]}
+        option["tooltip"]["formatter"] = "__BAND_TOOLTIP__"
         return option
 
     def transform_panel_data(
@@ -468,6 +698,7 @@ class PanelProcessor(DatasetProcessor):
 
         # Apply derive transformations
         data = self._apply_derive_transformations(dataset, panel_config)
+        data = self._apply_filter(data, panel_config)
 
         # Route to appropriate transformer based on viz_format
         if viz_format == "echarts":
@@ -490,8 +721,11 @@ class PanelProcessor(DatasetProcessor):
             # TODO: Implement histogram transformation
             raise NotImplementedError("Histogram transformation not yet implemented")
         elif panel_config.type == "bar":
-            # TODO: Implement bar chart transformation
-            raise NotImplementedError("Bar chart transformation not yet implemented")
+            return self._transform_to_bar(data, panel_config)
+        elif panel_config.type == "cdf":
+            return self._transform_to_cdf(data, panel_config)
+        elif panel_config.type == "band":
+            return self._transform_to_band(data, panel_config)
         elif panel_config.type == "table":
             # For tables, just return the data as-is
             return {"type": "table", "title": panel_config.title, "data": data}

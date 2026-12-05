@@ -30,7 +30,7 @@ function ExperimentCard({ experiment, showThumbnail = false }) {
             <div className="card-body p-6 flex flex-col grow">
                 <div className="grow">
                     <div className="flex justify-between items-start gap-3">
-                        <h3 className="font-semibold leading-snug">{experiment.title}</h3>
+                        <h3 className="font-semibold leading-snug">{experiment.display_title || experiment.title}</h3>
                         {experiment.date && (
                             <span className="text-base-content-tertiary text-xs whitespace-nowrap">
                                 {new Date(experiment.date).toLocaleDateString('en-US', {
