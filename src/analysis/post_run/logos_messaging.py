@@ -38,13 +38,13 @@ LINE_TIME = r"^\w{3} (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+[+-]\d\d:\d\d) "
 RECEIVED_LINE_RE = re.compile(LINE_TIME + r"Message received.*?msg_hash=(0x[0-9a-f]+)")
 SEND_LINE_RE = re.compile(
     LINE_TIME + r"(Message successfully propagated|Failed to send message)"
-    r".*?requestId=(\S+).*?msgHash=(0x[0-9a-f]+)"
+    r"(?:.*?requestId=(\S+))?.*?msgHash=(0x[0-9a-f]+)"
 )
 
 ReceivedLine = Tuple[str, str, int]
 """(node, message hash, line time ns)."""
 SendLine = Tuple[str, str, str, str, int]
-"""(node, `propagated` or `failed`, requestId, message hash, line time ns)."""
+"""(node, `propagated` or `failed`, send id, message hash, line time ns)."""
 
 
 def distribution_ms(values_ns: List[int]) -> dict:
@@ -74,12 +74,12 @@ def parse_received_line(line: str) -> Optional[Tuple[str, int]]:
 
 
 def parse_send_line(line: str) -> Optional[Tuple[str, str, str, int]]:
-    """Outcome, requestId, message hash and time (ns) of a propagated or failed send line."""
+    """Outcome, send id, message hash and time (ns) of a propagated or failed send line."""
     match = SEND_LINE_RE.match(line)
     if not match:
         return None
     outcome = "propagated" if match.group(2) == PROPAGATED_LINE else "failed"
-    return outcome, match.group(3), match.group(4), line_ns(match.group(1))
+    return outcome, match.group(3) or match.group(4), match.group(4), line_ns(match.group(1))
 
 
 def load_sends(events_log: Path) -> List[dict]:
@@ -88,18 +88,23 @@ def load_sends(events_log: Path) -> List[dict]:
     return [event for event in events if event.get("event") == "send"]
 
 
-def send_outcomes(sends: List[dict], send_lines: List[SendLine]) -> dict:
-    """Sends matched to their node log line by `requestId`.
+def send_id(send: dict) -> Optional[str]:
+    """`requestId` of a send before v0.41.0, its `messageHash` from then on."""
+    return send.get("requestId") or send.get("messageHash")
 
-    A send without a reply has no `requestId` to match, so those are counted per node next to
-    the outcome lines whose `requestId` the experiment never received.
+
+def send_outcomes(sends: List[dict], send_lines: List[SendLine]) -> dict:
+    """Sends matched to their node log line by send id.
+
+    A send without a reply has no id to match, so those are counted per node next to
+    the outcome lines whose id the experiment never received.
     """
-    known = {s["requestId"] for s in sends if s.get("requestId")}
+    known = {send_id(s) for s in sends if send_id(s)}
     outcome_of = {request_id: outcome for _, outcome, request_id, _, _ in send_lines}
     counts = {"propagated": 0, "failed": 0, "no_log_line": 0}
     for request_id in known:
         counts[outcome_of.get(request_id, "no_log_line")] += 1
-    without_reply = Counter(s["node"] for s in sends if not s.get("requestId"))
+    without_reply = Counter(s["node"] for s in sends if not send_id(s))
     unmatched = Counter(node for node, _, request_id, _, _ in send_lines if request_id not in known)
     messages = {
         msg_hash: node
@@ -215,12 +220,12 @@ def settings_reliability(line: str) -> Optional[str]:
 
 
 def relay_statefulsets(metadata: dict) -> List[Tuple[str, int]]:
-    """Statefulsets of the messaging nodes and their sizes. The bootstrap only does discovery."""
+    """Statefulsets of the Messaging API nodes (relays and Edge) and their sizes."""
     stack = metadata["stack"]
     return [
         (name, count)
         for name, count in zip(stack["stateful_sets"], stack["nodes_per_statefulset"])
-        if "bootstrap" not in name
+        if not name.startswith(("bootstrap", "store"))
     ]
 
 
