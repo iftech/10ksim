@@ -2,7 +2,8 @@
 import json
 import logging
 import re
-from typing import Dict, Iterator, List, Optional, Tuple
+import time
+from typing import Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
 
 import pandas as pd
 import requests
@@ -13,6 +14,26 @@ from src.analysis.mesh_analysis.readers.reader import Reader
 from src.analysis.mesh_analysis.readers.tracers.message_tracer import MessageTracer
 
 logger = logging.getLogger(__name__)
+
+# (connect, read) seconds; read is the wait between bytes, not the whole query.
+TIMEOUT_S = (10, 600)
+ATTEMPTS = 3
+RETRY_WAIT_S = 30
+
+T = TypeVar("T")
+
+
+def with_retries(request: Callable[[], T]) -> T:
+    """`request()`, tried again after a timeout, a dropped connection or a 5xx answer."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return request()
+        except requests.RequestException as e:
+            client_error = e.response is not None and e.response.status_code < 500
+            if client_error or attempt == ATTEMPTS:
+                raise
+            logger.warning(f"VictoriaLogs request failed (attempt {attempt}/{ATTEMPTS}): {e}")
+            time.sleep(RETRY_WAIT_S)
 
 
 class VictoriaReader(Reader):
@@ -31,16 +52,23 @@ class VictoriaReader(Reader):
         self._config_query = victoria_config_query
 
     def _fetch_data(self, url: str, headers: Dict, params: Dict, extra_fields: List[str]):
-        logs = []
         logger.debug(f"Fetching {params}")
-        with requests.post(url=url, headers=headers, params=params, stream=True) as response:
+        logs = with_retries(lambda: self._fetch_once(url, headers, params, extra_fields))
+        logger.debug(f"Fetched {len(logs)} log lines")
+        return logs
+
+    def _fetch_once(self, url: str, headers: Dict, params: Dict, extra_fields: List[str]):
+        logs = []
+        with requests.post(
+            url=url, headers=headers, params=params, stream=True, timeout=TIMEOUT_S
+        ) as response:
+            response.raise_for_status()
             for line in response.iter_lines():
                 if line:
                     try:
                         parsed_object = json.loads(line)
                     except json.decoder.JSONDecodeError as e:
-                        logger.info(line)
-                        exit()
+                        raise ValueError(f"Non-JSON line from VictoriaLogs: {line}") from e
                     try:
                         logs.append(
                             (parsed_object["_msg"],) + tuple(parsed_object[k] for k in extra_fields)
@@ -48,8 +76,6 @@ class VictoriaReader(Reader):
                     except KeyError as e:
                         logger.warning(f"Malformed log line skipped due to missing key {e}: {line}")
                         continue
-        logger.debug(f"Fetched {len(logs)} log lines")
-
         return logs
 
     def make_queries(self) -> List[List[Tuple]]:
@@ -112,11 +138,7 @@ class VictoriaReader(Reader):
             return Err(response)
 
     def multiline_query_info(self) -> Result[Iterator, str]:
-        response = requests.post(
-            self._config_query["url"],
-            headers=self._config_query["headers"],
-            params=self._config_query["params"],
-        )
+        response = with_retries(self._post_multiline)
         if response.status_code != 200:
             logger.error(f"Request failed with status code: {response.status_code}")
             return Err(response.text)
@@ -129,3 +151,14 @@ class VictoriaReader(Reader):
             logger.error(f"Response content: {response.content}")
 
             return Err(response.text)
+
+    def _post_multiline(self) -> requests.Response:
+        response = requests.post(
+            self._config_query["url"],
+            headers=self._config_query["headers"],
+            params=self._config_query["params"],
+            timeout=TIMEOUT_S,
+        )
+        if response.status_code >= 500:
+            response.raise_for_status()
+        return response
