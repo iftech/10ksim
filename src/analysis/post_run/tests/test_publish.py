@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from src.analysis.post_run.publish import (
     experiment_body,
     publish,
     run_panels,
+    run_summary,
 )
 
 EXP = {
@@ -271,3 +273,26 @@ def test_panels_cover_the_stored_datasets_on_relay_nodes():
 )
 def test_display_title_reads_the_run_params(name, params, title):
     assert display_title({"experiment": {"name": name}, "params": params}, "run") == title
+
+
+def test_summary_is_the_runs_own_delivery_check_and_latency(tmp_path):
+    exp = {"params": {"num_messages": 2, "num_relay_nodes": 3}}
+    assert run_summary(exp, tmp_path) == {}
+
+    (tmp_path / "analysis_data/summary").mkdir(parents=True)
+    (tmp_path / "analysis_data/summary/received.csv").write_text(
+        "delayMs\n" + "\n".join(map(str, range(1, 101)))
+    )
+    check = {"from_logs": 5, "from_counters": 5, "verdict": "confirmed", "detail": "agree"}
+    (tmp_path / "analysis_data/delivery_cross_check.json").write_text(json.dumps(check))
+
+    summary = run_summary(exp, tmp_path)
+
+    assert summary["delivery"] == {"expected": 6} | check
+    assert summary["latency_ms"] == {
+        "p50": 50.5,
+        "p95": 95.0,
+        "p99": 99.0,
+        "max": 100.0,
+        "deliveries": 100,
+    }
