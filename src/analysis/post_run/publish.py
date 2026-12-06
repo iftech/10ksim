@@ -4,6 +4,7 @@ import csv
 import json
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,10 @@ TOKEN_ENV = "DST_DASHBOARD_TOKEN"
 DATASOURCE = "victoria-metrics"
 LOGS_DATASOURCE = "victoria-logs"
 TIMEOUT_S = 600
+# The dashboard answers a create only once every dataset is fetched and stored.
+CREATE_TIMEOUT_S = (10, 3600)
+SETTLE_POLL_S = 60
+SETTLE_LIMIT_S = 3600
 # The name the run's scraped CSVs share, kept so a fetch writes the same files.
 SCRAPE_LABEL = "scrape_label"
 SCRAPE_INTERVAL = "30s"
@@ -315,13 +320,42 @@ def expected_rows(body: dict, run: Path) -> Dict[str, int]:
     return counts
 
 
-def _existing(title: str, url: str) -> dict:
+def _find(title: str, url: str) -> Optional[dict]:
     response = requests.get(f"{url}/experiments", timeout=TIMEOUT_S)
     response.raise_for_status()
-    found = [e for e in response.json() if e["title"] == title]
-    if not found:
-        raise PublishError(f"`{title}` got a 409 but is not on the dashboard")
-    return found[0]
+    return next((e for e in response.json() if e["title"] == title), None)
+
+
+def _stored(experiment_id: str, names: List[str], url: str) -> bool:
+    """Whether every dataset has its rows stored, without downloading them."""
+    for name in names:
+        with requests.get(
+            f"{url}/experiments/{experiment_id}/datasets/{name}/data",
+            stream=True,
+            timeout=TIMEOUT_S,
+        ) as response:
+            if response.status_code == 404:
+                return False
+            response.raise_for_status()
+    return True
+
+
+def _settled(title: str, url: str) -> Optional[dict]:
+    """The experiment once the dashboard has stored all its datasets, or None if it removed it."""
+    deadline = time.monotonic() + SETTLE_LIMIT_S
+    while True:
+        existing = _find(title, url)
+        if existing is None or _stored(
+            existing["id"], [d["name"] for d in existing["datasets"]], url
+        ):
+            return existing
+        if time.monotonic() >= deadline:
+            raise PublishError(
+                f"`{title}` still has datasets not stored after {SETTLE_LIMIT_S} s; "
+                "check it on the dashboard or delete it"
+            )
+        logger.info(f"`{title}` is still being processed; checking again in {SETTLE_POLL_S} s")
+        time.sleep(SETTLE_POLL_S)
 
 
 def _bad_datasets(
@@ -348,14 +382,22 @@ def publish(
 ) -> str:
     """Create the experiment and check every dataset's rows, or check the one already there."""
     headers, title, expected = {"Authorization": f"Bearer {token}"}, body["title"], expected or {}
-    response = requests.post(f"{url}/experiments", json=body, headers=headers, timeout=TIMEOUT_S)
-    if response.status_code == 409:
-        existing = _existing(title, url)
+    try:
+        response = requests.post(
+            f"{url}/experiments", json=body, headers=headers, timeout=CREATE_TIMEOUT_S
+        )
+    except requests.ReadTimeout:
+        logger.warning(f"`{title}` got no answer in {CREATE_TIMEOUT_S[1]} s; waiting for it")
+        response = None
+    if response is None or response.status_code == 409:
+        existing = _settled(title, url)
+        if existing is None:
+            raise PublishError(f"`{title}` failed on the dashboard, which removed it")
         names = [d["name"] for d in existing["datasets"]]
         missing = [d["name"] for d in body["datasets"] if d["name"] not in names]
         if missing:
             logger.warning(f"`{title}` is already on the dashboard without {missing}; not added")
-        # Never deleted here: it may still be processing, or hold data VM no longer has.
+        # Never deleted here: it may hold data VM no longer has.
         bad = _bad_datasets(existing["id"], names, url, expected)
         if bad:
             raise PublishError(f"`{title}` is already on the dashboard with {bad}")

@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import pytest
+import requests
 
 from src.analysis.post_run import fetch
 from src.analysis.post_run import publish as publish_module
@@ -38,6 +39,12 @@ class _Response:
         if not self.ok:
             raise RuntimeError(self.status_code)
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
 
 def _dashboard(monkeypatch, post, existing, rows):
     """A dashboard answering a POST with `post`, holding `existing`, its datasets with `rows`."""
@@ -45,7 +52,7 @@ def _dashboard(monkeypatch, post, existing, rows):
 
     def get(url, **kwargs):
         if url == "http://dash/experiments":
-            return _Response(200, [{"id": "e0", "title": "other"}, existing])
+            return _Response(200, [e for e in ({"id": "e0", "title": "other"}, existing) if e])
         name = url.removeprefix("http://dash/experiments/e1/datasets/").removesuffix("/data")
         if isinstance(rows.get(name), Exception):
             raise rows[name]
@@ -53,7 +60,12 @@ def _dashboard(monkeypatch, post, existing, rows):
             return _Response(404)
         return _Response(200, {"data": [{}] * rows[name]})
 
-    monkeypatch.setattr(publish_module.requests, "post", lambda *a, **k: post)
+    def create(*args, **kwargs):
+        if isinstance(post, Exception):
+            raise post
+        return post
+
+    monkeypatch.setattr(publish_module.requests, "post", create)
     monkeypatch.setattr(publish_module.requests, "get", get)
     monkeypatch.setattr(
         publish_module.requests, "delete", lambda url, **k: deleted.append(url) or _Response(204)
@@ -127,6 +139,7 @@ def test_a_created_experiment_that_fails_its_check_is_removed(monkeypatch, rows,
     ],
 )
 def test_an_experiment_already_there_is_checked_but_never_removed(monkeypatch, datasets, rows, bad):
+    monkeypatch.setattr(publish_module, "SETTLE_LIMIT_S", 0)
     existing = {"id": "e1", "title": "run", "datasets": [{"name": n} for n in datasets]}
     deleted = _dashboard(monkeypatch, _Response(409), existing, rows)
 
@@ -136,6 +149,23 @@ def test_an_experiment_already_there_is_checked_but_never_removed(monkeypatch, d
         with pytest.raises(PublishError, match=bad):
             publish(BODY, token="t", url="http://dash", expected={"received": 5})
     assert deleted == []
+
+
+def test_a_create_that_times_out_is_checked_once_the_dashboard_has_stored_it(monkeypatch):
+    existing = {"id": "e1", "title": "run", "datasets": BODY["datasets"]}
+    rows = {"mesh-peers": 3}
+    deleted = _dashboard(monkeypatch, requests.ReadTimeout(), existing, rows)
+    monkeypatch.setattr(publish_module.time, "sleep", lambda s: rows.update(received=5))
+
+    assert publish(BODY, token="t", url="http://dash", expected={"received": 5}) == "e1"
+    assert deleted == []
+
+
+def test_a_create_that_times_out_and_fails_on_the_dashboard_raises(monkeypatch):
+    _dashboard(monkeypatch, requests.ReadTimeout(), None, {})
+
+    with pytest.raises(PublishError, match="removed it"):
+        publish(BODY, token="t", url="http://dash")
 
 
 def test_node_metrics_are_the_node_jobs_own_series_on_every_statefulset(monkeypatch):
