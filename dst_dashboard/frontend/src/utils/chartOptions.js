@@ -136,6 +136,18 @@ export function buildChartOption(rawOption, isDark) {
     return option;
 }
 
+// Shades `window` ({start, end} in ms) on charts with a time x axis.
+export function withTimeWindow(option, window, isDark) {
+    const xAxis = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis;
+    if (!window || xAxis?.type !== 'time' || !option.series?.length) return option;
+    option.series[option.series.length - 1].markArea = {
+        silent: true,
+        itemStyle: { color: isDark ? 'rgba(245, 245, 239, 0.07)' : 'rgba(21, 37, 33, 0.06)' },
+        data: [[{ xAxis: window.start }, { xAxis: window.end }]],
+    };
+    return option;
+}
+
 function stripAxisChrome(axis) {
     if (!axis) return axis;
     const strip = (a) => ({
