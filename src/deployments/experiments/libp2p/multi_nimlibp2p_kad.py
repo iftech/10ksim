@@ -21,6 +21,16 @@ IMAGES = {
         "image": Image(repo="radiken/dst-test-node-regression", tag="v2.5.0"),
         "bootstrap_image": Image(repo="radiken/dst-test-node-regression-bootstrap", tag="v2.5.0"),
     },
+    "2.5.1": {
+        "image": Image(repo="radiken/dst-test-node-regression", tag="v2.5.1"),
+        "bootstrap_image": Image(repo="radiken/dst-test-node-regression-bootstrap", tag="v2.5.1"),
+    },
+    "2.5.2": {
+        "image": Image(repo="radiken/dst-test-node-regression", tag="v2.5.2-5a46fe5"),
+        "bootstrap_image": Image(
+            repo="radiken/dst-test-node-regression-bootstrap", tag="v2.5.2-5a46fe5"
+        ),
+    },
 }
 
 
