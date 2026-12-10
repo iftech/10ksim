@@ -30,12 +30,10 @@ def test_discovery_analysis_returns_skipped_result_for_empty_data(tmp_path):
                     ]
                 )
             ],
-            "found_advertiser": [
+            "found_provider": [
                 pd.DataFrame(
                     columns=[
-                        "found_time",
-                        "peerId",
-                        "serviceId",
+                        "elapsedMs",
                         "kubernetes.pod_name",
                         "kubernetes.pod_node_name",
                     ]
@@ -80,28 +78,16 @@ def test_get_trace_df_combines_all_dataframes_for_key(tmp_path):
 
 
 def test_discovery_analysis_returns_latency_result(tmp_path, monkeypatch):
-    start_df = pd.DataFrame(
-        [
-            {
-                "starting_time": "2026-07-02 15:51:34.010+00:00",
-                "serviceId": "chat1",
-                "kubernetes.pod_name": "rare-discoverer-0",
-                "kubernetes.pod_node_name": "node-a",
-            }
-        ]
-    )
     found_df = pd.DataFrame(
         [
             {
-                "found_time": "2026-07-02 15:51:34.015+00:00",
-                "peerId": "12D3KooW",
-                "serviceId": "chat1",
+                "elapsedMs": "5",
                 "kubernetes.pod_name": "rare-discoverer-0",
                 "kubernetes.pod_node_name": "node-a",
             }
         ]
     )
-    raw_dfs = [{"start_discovery": [start_df], "found_advertiser": [found_df]}]
+    raw_dfs = [{"found_provider": [found_df]}]
     monkeypatch.setattr(ServiceDiscoveryAnalyzer, "_plot_discovery_latency", lambda self, df: None)
 
     results = (
@@ -115,4 +101,4 @@ def test_discovery_analysis_returns_latency_result(tmp_path, monkeypatch):
     assert results[0].name == "service_discovery"
     assert results[0].status == "passed"
     discovery_df = results[0].intermediates["discovery_df"]
-    assert discovery_df["elapsed_time"].tolist() == [5.0]
+    assert discovery_df["elapsedMs"].tolist() == ["5"]

@@ -27,14 +27,17 @@ class MultiNimlibp2p(Multiple):
 
     def exp_params(self) -> Iterable[dict]:
         images = {
-            "1.16.0": Image(
-                repo="pearsonwhite/dst-nimlibp2p-logging",
-                tag="wip-4.1-1.16.0",
-            ),
-            "1.15.0": Image(
-                repo="pearsonwhite/dst-nimlibp2p-logging",
-                tag="wip-5-v1.15.0",
-            ),
+            # "1.16.0": Image(
+            #    repo="pearsonwhite/dst-nimlibp2p-logging",
+            #    tag="wip-4.1-1.16.0",
+            # ),
+            # "1.15.0": Image(
+            #    repo="pearsonwhite/dst-nimlibp2p-logging",
+            #    tag="wip-5-v1.15.0",
+            # ),
+            "2.3.0": Image(repo="soutullostatus/dst-test-node", tag="v2.3.0-15af9c59"),
+            "2.4.0": Image(repo="soutullostatus/dst-test-node", tag="v2.3.0-15af9c59"),
+
         }
         base = {
             "delay_after_publish": 1,
@@ -43,9 +46,6 @@ class MultiNimlibp2p(Multiple):
             "num_messages": 1000,
             "node_start_delay": 5 * 60,  # 5 min,
         }
-        version = "1.16.0"
-        base["image"] = images[version]
-        base["version"] = version
 
         yield {
             **base,

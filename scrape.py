@@ -36,14 +36,34 @@ def get_nimlibp2p_exps(folder: Union[str, Path]) -> Iterable[dict]:
 
 def nimlibp2p_regression_scrape_and_plots(k8s_config: str):
     folders = [
-        # TODO: Put paths here.
+        # Path("src/deployments/experiments/out/2026.08.25_01.39.115_6588/version_2.3.0__muxer_mplex__size_1000__nodes_100__rand_154145"),
+        # Path("src/deployments/experiments/out/2026.08.25_01.39.115_6588/version_2.3.0__muxer_quic__size_1000__nodes_100__rand_93551"),
+        # Path("src/deployments/experiments/out/2026.08.25_01.39.115_6588/version_2.3.0__muxer_yamux__size_1000__nodes_100__rand_190490")
+        Path(
+            "src/deployments/experiments/out/2026.08.25_11.56.856_1709/version_2.3.0__muxer_mplex__size_1000__nodes_1000__rand_199396"
+        ),  # 2.3
+        Path(
+            "src/deployments/experiments/out/2026.08.25_11.56.856_1709/version_2.3.0__muxer_yamux__size_1000__nodes_1000__rand_68522"
+        ),
+        Path(
+            "src/deployments/experiments/out/2026.08.25_11.56.856_1709/version_2.3.0__muxer_quic__size_1000__nodes_1000__rand_191743"
+        ),
+        Path(
+            "src/deployments/experiments/out/2026.08.25_13.39.555_2713/version_2.2.0__muxer_mplex__size_1000__nodes_1000__rand_54582"
+        ),
+        Path(
+            "src/deployments/experiments/out/2026.08.25_13.39.555_2713/version_2.2.0__muxer_yamux__size_1000__nodes_1000__rand_165811"
+        ),
+        Path(
+            "src/deployments/experiments/out/2026.08.25_13.39.555_2713/version_2.2.0__muxer_quic__size_1000__nodes_1000__rand_133908"
+        ),
     ]
     exps = []
     for folder in folders:
         exps.extend(get_nimlibp2p_exps(folder))
 
     scrapes: ScrapeConfig = []
-    dump_fmt = "test_results/libp2p/1.16.0"
+    dump_fmt = "test_results/libp2p/asd"
     if len(exps) > 1:
         dump_fmt += "_run_{i}"
     for i, exp in enumerate(exps):
@@ -68,16 +88,17 @@ def nimlibp2p_regression_scrape_and_plots(k8s_config: str):
 
     # Data from previous reports.
     base = Path(__file__).parent / "nimlibp2pdata"
-    old_data_folders = [
-        Path(base) / sub
-        for sub in [
-            "nimlibp2p-1.12.0-1KB",
-            "nimlibp2p-1.13.0-1KB",
-            "nimlibp2p-1.14.0-1KB",
-            "nimlibp2p-1.15.0-1KB",
-            "nimlibp2p-1.16.0-1KB",
-        ]
-    ]
+    # old_data_folders = [
+    #     Path(base) / sub
+    #     for sub in [
+    #         "nimlibp2p-1.12.0-1KB",
+    #         "nimlibp2p-1.13.0-1KB",
+    #         "nimlibp2p-1.14.0-1KB",
+    #         "nimlibp2p-1.15.0-1KB",
+    #         "nimlibp2p-1.16.0-1KB",
+    #     ]
+    # ]
+    old_data_folders = []
 
     muxers = ["mplex", "yamux", "quic"]
     scrape_groups = Nimlibp2pScrapePlotData.groups_by_version(scrapes)

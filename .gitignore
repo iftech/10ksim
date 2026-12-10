@@ -16,3 +16,4 @@ yarn-error.log*
 
 # Project
 out/
+test_results/

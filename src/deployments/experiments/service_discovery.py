@@ -35,7 +35,7 @@ class ExpConfig(BaseModel):
     bootstrap_service_port: int = 5000
 
     # Popular Advertisers
-    num_popular_advertisers: NonNegativeInt = 5
+    num_popular_advertisers: NonNegativeInt = 200
     popular_advertisers_ss_name: str = "popular-advertiser"
     advertisers_service_name: str = "advertisers-service"
     popular_advertiser_role: str = "popular-advertiser"
@@ -47,7 +47,7 @@ class ExpConfig(BaseModel):
     rare_advertiser_role: str = "rare-advertiser"
 
     # Popular Discoverers
-    num_discoverer: NonNegativeInt = 1
+    num_discoverer: NonNegativeInt = 20
     popular_discoverer_ss_name: str = "popular-discoverer"
     popular_discoverer_role: str = "popular-discoverer"
 
@@ -57,8 +57,32 @@ class ExpConfig(BaseModel):
     rare_discoverer_role: str = "rare-discoverer"
 
     # General
-    image_repo: str = "soutullostatus/service-discovery"
-    image_tag: str = "v2.0.0"
+    # image_repo: str = "soutullostatus/service-discovery"
+    image_repo: str = "albertodst/service-discovery"
+    # image_tag: str = "v2.0.0"
+    # image_tag: str = "v2.1.0-c44b81dd"
+    # image_tag: str = "v2.1.0-c44b81dd-client"
+    # image_tag: str = "v2.2.0"
+    # image_tag: str = "v2.3.0"
+    # image_tag: str = "v2.3.0-434146ef"
+    # image_tag: str = "v2.3.0-434146ef-debug"
+    # image_tag: str = "v2.3.0-434146ef-debug-full"
+    # image_tag: str = "v2.4.0-33f6aeb9" # fixes de prem (master, no realmente 2.4.0)
+    # image_tag_debug: str = "v2.4.0-33f6aeb9-debug"
+    image_tag: str = "v2.4.0-2643afbf" # fixes de prem y otros (master, no realmente 2.4.0)
+    image_tag_debug: str = "v2.4.0-2643afbf-debug" # fixes de prem y otros (master, no realmente 2.4.0)
+    # image_tag: str = "v2.2.0-bb5ef344" # (debug)
+    # image_tag: str = "v2.2.0-9bbe6bc6" # (debug)
+    # image_tag: str = "v2.2.0-9c0cf62d" # (info, sp fix)
+    # image_tag: str = "v2.2.0-521f362f" # (info, sp fix, 5 mins y CPU y logs)
+    # image_tag: str = "v2.2.0-1e745f3d" # (info, sp fix, 5 mins y CPU y logs, 5 mins)
+    # image_tag: str = "v2.2.0-227de590" # (info, sp fix, 5 mins y CPU y logs, 1 mins)
+    # image_tag: str = "v2.2.0-8551b4ab" # (info, sp fix, 5 mins y CPU y logs, 1 mins, expiry 10 minutes)
+    # image_tag: str = "v2.2.0-9fe69849" # (info, sp fix, 5 mins y CPU y logs, 2 mins, expiry 10 minutes)
+    # image_tag_debug: str = "v2.2.0-9fe69849-debug" # (info, sp fix, 5 mins y CPU y logs, 2 mins, expiry 10 minutes)
+    # image_tag: str = "v2.2.0-8fb943fb-debug" # (info, sp fix, 5 mins y CPU y logs, 2 mins, expiry 10 minutes)
+    # image_tag: str = "v2.2.0-7e2b07d5"  # (info, sp fix, 5 mins y CPU y logs, 2 mins, expiry 10 minutes Hanno)
+
     namespace: str = "nimlibp2p"
     dns_searches: List[str] = [bootstrap_service_name, advertisers_service_name]
 
@@ -108,7 +132,7 @@ class ServiceDiscovery(BaseExperiment[ExpConfig]):
             .with_image(image)
             .with_option("NODE_ROLE", "RoleBootstrap")
             .with_option("MAXCONNECTIONS", "1000")
-            .with_pull_policy("IfNotPresent")
+            .with_pull_policy("Always")
             .with_label("app", self.config.app_name)
             .with_label("role", self.config.bootstrap_role)
             .build()
@@ -151,7 +175,7 @@ class ServiceDiscovery(BaseExperiment[ExpConfig]):
             .with_option("SERVICE", self.config.bootstrap_service_name)
             .with_option("ADVERTISE_SERVICES", "chat1,chat2,chat3")
             .with_option("MAXCONNECTIONS", "1000")
-            .with_pull_policy("IfNotPresent")
+            .with_pull_policy("Always")
             .with_label("app", self.config.app_name)
             .with_label("role", self.config.popular_advertiser_role)
             .build()
@@ -175,7 +199,7 @@ class ServiceDiscovery(BaseExperiment[ExpConfig]):
             .with_option("NODE_ROLE", "RoleAdvertiser")
             .with_option("SERVICE", self.config.advertisers_service_name)
             .with_option("ADVERTISE_SERVICES", "secret_chat")
-            .with_pull_policy("IfNotPresent")
+            .with_pull_policy("Always")
             .with_label("app", self.config.app_name)
             .with_label("role", self.config.rare_advertiser_role)
             .build()
@@ -200,7 +224,7 @@ class ServiceDiscovery(BaseExperiment[ExpConfig]):
             .with_option("SERVICE", self.config.advertisers_service_name)
             .with_option("DISCOVER_SERVICES", "chat1")
             .with_option("MAXBOOTSTRAPS", 1)
-            .with_pull_policy("IfNotPresent")
+            .with_pull_policy("Always")
             .with_label("app", self.config.app_name)
             .with_label("role", self.config.popular_discoverer_role)
             .build()
@@ -247,7 +271,8 @@ class ServiceDiscovery(BaseExperiment[ExpConfig]):
         await self._deploy_popular_advertisers(image)
         await self._deploy_rare_advertiser(image)
         await self._deploy_popular_discoverer(image)
-        for i in range(10):
+        await asyncio.sleep(1900)
+        for i in range(50):
             rare_discoverer = await self._deploy_rare_discoverer(image, i)
             await asyncio.sleep(30)
             clean = get_cleanup(self.api_client, self.config.namespace, [rare_discoverer.to_dict()])
@@ -255,3 +280,5 @@ class ServiceDiscovery(BaseExperiment[ExpConfig]):
 
         await asyncio.sleep(30)
         self.log_event("service_discovery_finished")
+
+# TODO pasar a hanno los resultados de service discovery

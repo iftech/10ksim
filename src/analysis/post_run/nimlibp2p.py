@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from src.analysis.mesh_analysis.analyzers.data_puller import DataPuller
 from src.analysis.mesh_analysis.analyzers.nimlibp2p_analyzer import Nimlibp2pAnalyzer
+from src.analysis.metrics.libp2p.scrape import Nimlibp2pScrapeBuilder
 from src.analysis.plotting.latency_plotter import plot_dump_latency
 from src.analysis.post_run.delivery_cross_check import counter_deliveries, cross_check, report
 from src.analysis.post_run.metrics import plot_run_metrics, scrape_run_metrics
@@ -102,6 +103,15 @@ def run_nimlibp2p_analysis(experiment: "NimLibp2pExperiment") -> None:
                 expected_num_messages=cfg.num_messages,
             )
             .run()
+        )
+
+        scrape_config = (
+            Nimlibp2pScrapeBuilder()
+            .with_exp(experiment.metadata)
+            .with_dump_location(experiment.output_folder / "metrics")
+            .with_libp2p_metrics()
+            .with_gossipsub_detail_metrics()
+            .build()
         )
     except Exception:
         logger.exception("Nimlibp2p message analysis failed")

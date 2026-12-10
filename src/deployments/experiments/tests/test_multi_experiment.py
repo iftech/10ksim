@@ -128,3 +128,29 @@ async def test_a_crashed_child_is_not_analysed_and_fails_the_sweep(monkeypatch, 
         ("sleep",),
         ("analysis", "passed"),
     ]
+
+
+def test_multi_nimlibp2p_kad_defaults_to_five_minutes_between_experiments():
+    from src.deployments.experiments.libp2p.multi_nimlibp2p_kad import MultiNimlibp2pKad
+    from src.deployments.experiments.libp2p.nimlibp2p import NimLibp2pExperiment
+
+    experiment = MultiNimlibp2pKad(
+        api_client=ApiClient(),
+        config=Config(),
+        namespace="ns",
+    )
+
+    assert experiment.config.name == NimLibp2pExperiment.name
+    assert experiment.config.delay == 300
+
+
+def test_multi_nimlibp2p_kad_keeps_explicit_delay_override():
+    from src.deployments.experiments.libp2p.multi_nimlibp2p_kad import MultiNimlibp2pKad
+
+    experiment = MultiNimlibp2pKad(
+        api_client=ApiClient(),
+        config=Config(delay=12),
+        namespace="ns",
+    )
+
+    assert experiment.config.delay == 12

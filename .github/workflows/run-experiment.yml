@@ -1,0 +1,61 @@
+name: Run Experiment
+
+on:
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: "Experiment name passed to deployment.py"
+        required: true
+      config_repo:
+        description: "Libp2p team repo containing experiment config"
+        required: true
+      config_ref:
+        description: "Commit SHA, branch, or tag"
+        required: true
+      config_path:
+        description: "Path to config file in libp2p team config repo"
+        required: true
+      namespace:
+        description: "Kubernetes namespace"
+        required: true
+        default: "libp2p-team"
+
+jobs:
+  run-experiment:
+    runs-on: ubuntu-latest
+    environment: experiments
+
+    steps:
+      - name: Checkout runner repo
+        uses: actions/checkout@v4
+
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.config_repo }}
+          ref: ${{ inputs.config_ref }}
+          path: experiment-configs
+          # If the config repo is private, add a read-only token later:
+          # token: ${{ secrets.CONFIG_REPO_TOKEN }}
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.9"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Write kubeconfig
+        env:
+          KUBECONFIG_CONTENT: ${{ secrets.KUBECONFIG_LIBP2P_TEAM }}
+        run: |
+          mkdir -p "$HOME/.kube"
+          printf '%s' "$KUBECONFIG_CONTENT" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+
+      - name: Run experiment
+        run: |
+          uv run python deployment.py "${{ inputs.experiment }}" \
+            --values "experiment-configs/${{ inputs.config_path }}" \
+            --config "$HOME/.kube/config" \
+            --namespace "${{ inputs.namespace }}"
