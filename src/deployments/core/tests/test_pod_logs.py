@@ -1,6 +1,7 @@
 import logging
 from unittest.mock import MagicMock
 
+from kubernetes.client import V1Container, V1ObjectMeta, V1Pod, V1PodSpec
 from kubernetes.client.rest import ApiException
 
 from src.deployments.core import pod_logs
@@ -92,3 +93,29 @@ def test_a_non_api_listing_failure_is_not_fatal(mocker, tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         assert capture_pod_logs("ns", tmp_path) == 0
     assert "Could not list pods" in caplog.text
+
+
+def test_all_containers_includes_verifier_and_init_logs_even_if_storage_has_not_started(
+    mocker, tmp_path
+):
+    pod = V1Pod(
+        metadata=V1ObjectMeta(name="storage-0"),
+        spec=V1PodSpec(
+            containers=[V1Container(name="storage"), V1Container(name="storage-verifier")],
+            init_containers=[V1Container(name="prepare-mix")],
+        ),
+    )
+    api = MagicMock()
+    api.list_namespaced_pod.return_value.items = [pod]
+
+    def logs(*, name, namespace, container):
+        if container == "storage":
+            raise ApiException(status=400)
+        return f"logs from {container}"
+
+    api.read_namespaced_pod_log.side_effect = logs
+    mocker.patch.object(pod_logs.client, "CoreV1Api", return_value=api)
+    assert capture_pod_logs("ns", tmp_path, all_containers=True) == 1
+    assert (tmp_path / "storage-0.storage-verifier.log").read_text() == "logs from storage-verifier"
+    assert (tmp_path / "storage-0.prepare-mix.log").read_text() == "logs from prepare-mix"
+    assert api.read_namespaced_pod_log.call_count == 3

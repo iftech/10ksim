@@ -115,7 +115,7 @@ def cleanup_resources(
             name, namespace
         ),
         "StatefulSet": lambda name: client.AppsV1Api(api_client).delete_namespaced_stateful_set(
-            name, namespace
+            name, namespace, propagation_policy="Foreground"
         ),
         "DaemonSet": lambda name: client.AppsV1Api(api_client).delete_namespaced_daemon_set(
             name, namespace
