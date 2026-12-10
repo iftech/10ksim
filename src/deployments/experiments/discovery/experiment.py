@@ -19,7 +19,6 @@ from src.deployments.registry import experiment
 from .builders import build_nodes, build_service, group_name
 from .cleanup import cleanup_discovery
 from .client import DiscoveryClient, peer_id, utcnow
-from src.utils.time_utils import get_future_time
 from .config import BACKENDS, Backend, ExpConfig
 from .evidence import CONTAINER as EVIDENCE_CONTAINER, preserve_evidence
 
@@ -68,7 +67,7 @@ class DiscoveryExperiment(BaseExperiment[ExpConfig]):
             {
                 "event": f"{name}_started",
                 "duration_seconds": seconds,
-                "ready_at": get_future_time(timedelta(seconds=seconds)).isoformat(),
+                "ready_at": (started + timedelta(seconds=seconds)).isoformat(),
             }
         )
         remaining = seconds
