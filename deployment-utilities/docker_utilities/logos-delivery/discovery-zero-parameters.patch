@@ -1,0 +1,16 @@
+diff --git a/libp2p/protocols/service_discovery/types.nim b/libp2p/protocols/service_discovery/types.nim
+--- a/libp2p/protocols/service_discovery/types.nim
++++ b/libp2p/protocols/service_discovery/types.nim
+@@ -30,10 +30,10 @@ const
+   Default_E* = 900.secs
+   Default_C*: uint64 = 1_000
+   Default_P_occ* = 10.0
+-  Default_G* = 1e-7
++  Default_G* = 0.0
+   Default_Delta* = 1.secs
+   Default_M_buckets* = 16
+-  Default_IpSimCoefficient* = 1.0
++  Default_IpSimCoefficient* = 0.0
+   Default_DialBackoffBase* = 30.secs
+   Default_DialBackoffMax* = 30.minutes
+   Default_MaxDialFailures* = 5

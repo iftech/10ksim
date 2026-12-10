@@ -1,0 +1,42 @@
+diff --git a/logos_delivery/waku/discovery/service_discovery.nim b/logos_delivery/waku/discovery/service_discovery.nim
+--- a/logos_delivery/waku/discovery/service_discovery.nim
++++ b/logos_delivery/waku/discovery/service_discovery.nim
+@@ -8,7 +8,7 @@
+ import std/[sequtils, strutils]
+ import chronos, chronicles, results
+ import libp2p/[peerid, multiaddress, peerinfo, extended_peer_record]
+-from libp2p/protocols/kademlia import updatePeers
++from libp2p/protocols/kademlia import updatePeers, waitBootstrap
+ from libp2p/protocols/service_discovery import lookupRandom
+ import brokers/broker_implement
+ import logos_delivery/waku/discovery/peer_discovery_interface
+@@ -122,6 +122,14 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
+     ## one service per record, and libp2p publishes it verbatim. The switch is
+     ## ours here, so identity and key are read from it directly.
+     let serviceId = ?serviceIdOf(key)
++    # Initial registration chooses registrars from the current DHT table.
++    # Advertising before bootstrap completes can publish only at the seed,
++    # with no further placement until the ten-minute maintenance interval.
++    let bootstrapped = catch:
++      await self.inner.protocol.waitBootstrap()
++    bootstrapped.isOkOr:
++      return err("service backend: bootstrap failed: " & error.msg)
++
+     let peerInfo = self.inner.protocol.switch.peerInfo
+     let record = ?signedServiceRecord(peerInfo, peerInfo.privateKey, serviceId, data)
+     self.inner.addServiceToAdvertise(
+diff --git a/logos_delivery/waku/node/peer_manager/peer_manager.nim b/logos_delivery/waku/node/peer_manager/peer_manager.nim
+--- a/logos_delivery/waku/node/peer_manager/peer_manager.nim
++++ b/logos_delivery/waku/node/peer_manager/peer_manager.nim
+@@ -1378,8 +1378,9 @@ proc new*(
+   var serviceRatio: float64
+   (relayRatio, serviceRatio) = parseRelayServiceRatio(relayServiceRatio).get()
+ 
+-  var relayPeers = int(ceil(float(maxConnections) * relayRatio))
+-  var servicePeers = int(floor(float(maxConnections) * serviceRatio))
++  var relayPeers = maxRelayPeers.get(int(ceil(float(maxConnections) * relayRatio)))
++  var servicePeers =
++    maxServicePeers.get(int(floor(float(maxConnections) * serviceRatio)))
+ 
+   let minRelayPeers = WakuRelay.getDHigh()
+ 

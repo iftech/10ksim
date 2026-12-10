@@ -1,0 +1,93 @@
+# Build from this directory:
+# docker build --platform linux/amd64 -f Dockerfile.discovery \
+#   -t albertodst/logos-delivery:v0.41.0-discovery-original .
+# For just SAFETY_PARAM=0 and IP_SIM_COEFF=0, add:
+#   --build-arg DISCOVERY_PARAMETERS=zero
+# and use tag v0.41.0-discovery-zero-params instead.
+# The pinned Debian runtime supplies libraries/tools; the node is rebuilt from
+# the v0.41.0 source below. No rc.3 node binary is used in the resulting image.
+ARG DELIVERY_BASE=quay.io/wakuorg/nwaku-pr:v0.40.0-rc.3@sha256:837b3cb33c24090dc05deb7c49959a2051f8baa085429adf2ce8dd99b8af6185
+ARG DELIVERY_BUILDER=tools
+FROM ${DELIVERY_BASE} AS tools
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       build-essential ca-certificates cmake curl git libssl-dev pkg-config rustc \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM ${DELIVERY_BUILDER} AS dependencies
+ARG DELIVERY_COMMIT=2a76fd0f659c8b17eac5deb3f2c093ab817ed99b
+WORKDIR /src/logos-delivery
+RUN if [ ! -d .git ]; then \
+      git init . && git remote add origin https://github.com/logos-messaging/logos-delivery.git; \
+    else git diff --exit-code; fi \
+    && git fetch --depth 1 origin "${DELIVERY_COMMIT}" \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${DELIVERY_COMMIT}"
+RUN make build-deps librln
+
+FROM dependencies AS build
+ENV DISCOVERY_LIBP2P_DIR=/src/logos-delivery/nimbledeps/pkgs2/libp2p-2.5.1-1d6255809fee9ca6beb83b70be9114484a66cc19
+# The service-name adapter and optional two admission defaults are the only changes.
+# Discovery startup, admission formula, placement and peer management stay upstream.
+RUN test "$(git rev-parse HEAD)" = "2a76fd0f659c8b17eac5deb3f2c093ab817ed99b" \
+    && git diff --exit-code \
+    && test -d "$DISCOVERY_LIBP2P_DIR"
+COPY discovery-service.patch /tmp/discovery-service.patch
+RUN git apply --check /tmp/discovery-service.patch \
+    && git apply /tmp/discovery-service.patch
+RUN git diff --exit-code -- . \
+      ':!logos_delivery/waku/discovery/self_advertisement.nim' \
+      ':!tests/waku_discovery/test_self_advertisement.nim' \
+    && sha256sum "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery.nim" \
+      "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/advertiser.nim" \
+      "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/registrar.nim" \
+      "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/discoverer.nim" \
+      logos_delivery/waku/discovery/service_discovery.nim \
+      logos_delivery/waku/node/peer_manager/peer_manager.nim > /tmp/discovery-source.sha256
+ARG DISCOVERY_PARAMETERS=original
+COPY discovery-zero-parameters.patch /tmp/discovery-zero-parameters.patch
+RUN test "$(git hash-object "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/types.nim")" = 0f1794f547d3cce908e7a78b713c8506c99aa741 \
+    && case "$DISCOVERY_PARAMETERS" in \
+      original) printf '{"safety_param":1e-7,"ip_sim_coefficient":1.0}\n' ;; \
+      zero) git apply --check --directory="${DISCOVERY_LIBP2P_DIR#/src/logos-delivery/}" /tmp/discovery-zero-parameters.patch \
+         && git apply --directory="${DISCOVERY_LIBP2P_DIR#/src/logos-delivery/}" /tmp/discovery-zero-parameters.patch \
+         && printf '{"safety_param":0.0,"ip_sim_coefficient":0.0}\n' ;; \
+      *) echo "Unknown DISCOVERY_PARAMETERS: $DISCOVERY_PARAMETERS" >&2; exit 1 ;; \
+    esac > /tmp/discovery-parameters.json \
+    && sha256sum "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/types.nim" >> /tmp/discovery-source.sha256
+COPY test_discovery_parameters.nim tests/waku_discovery/test_discovery_parameters.nim
+RUN make test tests/waku_discovery/test_self_advertisement.nim
+RUN make test tests/waku_discovery/test_discovery_parameters.nim
+RUN make DEBUG=0 POSTGRES=1 LOG_LEVEL=TRACE \
+    NIMFLAGS="--parallelBuild:4 -d:chronicles_colors:none" logosdeliverynode
+# Git blob hashes verified against the two pinned upstream repositories. Fail a
+# build that reuses a dependency cache containing any of the former timing fixes.
+RUN test "$(git hash-object "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery.nim")" = 81ad5929669f447f40832de9d1918328b1f9a12d \
+    && test "$(git hash-object "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/advertiser.nim")" = c52955c3a252ce9352ce96e7af9c37268d3bcf62 \
+    && test "$(git hash-object "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/registrar.nim")" = 5cab5b1ad1cfa8e451cd7051dbe50cbfec7f7b05 \
+    && test "$(git hash-object "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/discoverer.nim")" = 49d624271c9dfc15c42096deee91ed16054cc4fe \
+    && test "$(git hash-object logos_delivery/waku/discovery/service_discovery.nim)" = a1332e179e454415406c4cf519c25554dc121da0 \
+    && test "$(git hash-object logos_delivery/waku/node/peer_manager/peer_manager.nim)" = d0d3e08f966878866c2e6acc9ba153d751acccf1 \
+    && if [ "$DISCOVERY_PARAMETERS" = zero ]; then \
+      test "$(git hash-object "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/types.nim")" = 753ada8fc98e60366109eba95515c5a9d85c0fe2; \
+    else \
+      test "$(git hash-object "$DISCOVERY_LIBP2P_DIR/libp2p/protocols/service_discovery/types.nim")" = 0f1794f547d3cce908e7a78b713c8506c99aa741; \
+    fi
+
+FROM ${DELIVERY_BASE} AS runtime
+ARG DISCOVERY_PARAMETERS=original
+LABEL org.opencontainers.image.source="https://github.com/logos-messaging/logos-delivery" \
+      org.opencontainers.image.revision="2a76fd0f659c8b17eac5deb3f2c093ab817ed99b" \
+      org.opencontainers.image.version="v0.41.0" \
+      org.opencontainers.image.description="Delivery v0.41.0 with configurable service names and ${DISCOVERY_PARAMETERS} admission parameters" \
+      dev.10ksim.discovery.libp2p-revision="1854b73740def63d806e081273ab70a92aac8b85" \
+      dev.10ksim.discovery.variant="service-names;parameters=${DISCOVERY_PARAMETERS}"
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/logos-delivery/build/logosdeliverynode /usr/local/bin/logosdeliverynode
+COPY --from=build /tmp/discovery-source.sha256 /usr/local/share/logos-delivery/discovery-source.sha256
+COPY --from=build /tmp/discovery-parameters.json /usr/local/share/logos-delivery/discovery-parameters.json
+ENV LOGOS_DISCOVERY_ADVERTISE_SERVICE=/logos/delivery/discovery-target/1.0.0 \
+    LOGOS_DISCOVERY_SEARCH_SERVICE=/logos/delivery/discovery-target/1.0.0

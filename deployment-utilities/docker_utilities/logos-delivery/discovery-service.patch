@@ -1,0 +1,148 @@
+diff --git a/logos_delivery/waku/discovery/self_advertisement.nim b/logos_delivery/waku/discovery/self_advertisement.nim
+index 40450dd..7030669 100644
+--- a/logos_delivery/waku/discovery/self_advertisement.nim
++++ b/logos_delivery/waku/discovery/self_advertisement.nim
+@@ -14,7 +14,7 @@
+ ## whose advertising means mutating our own ENR and which rejects `service:` keys
+ ## outright.
+ 
+-import std/base64
++import std/[base64, os]
+ import chronos, chronicles, results
+ import libp2p_mix/mix_protocol
+ import
+@@ -25,8 +25,6 @@ import
+ logScope:
+   topics = "waku discovery advertise"
+ 
+-const SvcKey = ServiceKeyPrefix & LogosDeliveryServiceId
+-
+ const
+   AdvertFormatVersion* = 1'u8
+     ## Bumped whenever the layout below changes, so a reader can refuse a
+@@ -98,13 +96,18 @@ proc advertiseSelf*(
+     discoveries: seq[IPeerDiscovery], conf: WakuConf, shards: seq[uint16]
+ ): Future[void] {.async: (raises: []).} =
+   ## Registers interest in `/logos/delivery` on every service-capable backend,
+-  ## and advertises this node there when it serves something. `shards` is what
+-  ## the node is actually subscribed to -- the caller resolves that, since the
++  ## and advertises this node there when it serves something. Experiment images
++  ## can override these names independently through LOGOS_DISCOVERY_SEARCH_SERVICE
++  ## and LOGOS_DISCOVERY_ADVERTISE_SERVICE. An empty value disables that role.
++  ## `shards` is what the node is actually subscribed to -- the caller resolves that, since the
+   ## configured list is not the same thing under autosharding.
+   ##
+   ## Best-effort per backend: a node whose discovery could not announce it is
+   ## degraded, not broken, and the other backends should still get their turn.
+-  let serves = conf.wakuFlags.isServiceNode()
++  let advertisedService =
++    getEnv("LOGOS_DISCOVERY_ADVERTISE_SERVICE", LogosDeliveryServiceId)
++  let searchedService = getEnv("LOGOS_DISCOVERY_SEARCH_SERVICE", LogosDeliveryServiceId)
++  let serves = conf.wakuFlags.isServiceNode() and advertisedService.len > 0
+   let data =
+     if serves:
+       selfAdvertisementData(conf, shards)
+@@ -119,20 +122,23 @@ proc advertiseSelf*(
+     if ServiceKind notin info.keyKinds:
+       continue
+ 
+-    (await discovery.registerInterest(SvcKey)).isOkOr:
+-      warn "could not register interest in the delivery network",
+-        backend = info.id, reason = error
++    if searchedService.len > 0:
++      (await discovery.registerInterest(ServiceKeyPrefix & searchedService)).isOkOr:
++        warn "could not register interest in discovery service",
++          backend = info.id, service = searchedService, reason = error
+ 
+     if not serves:
+       continue
+ 
+-    (await discovery.startAdvertising(SvcKey, data)).isOkOr:
+-      warn "could not advertise this node on the delivery network",
+-        backend = info.id, reason = error
++    (await discovery.startAdvertising(ServiceKeyPrefix & advertisedService, data)).isOkOr:
++      warn "could not advertise this node for discovery service",
++        backend = info.id, service = advertisedService, reason = error
+       continue
+ 
+     info "advertising this node on the delivery network",
+-      backend = info.id, protocols = conf.wakuFlags.toCodecs()
++      backend = info.id,
++      service = advertisedService,
++      protocols = conf.wakuFlags.toCodecs()
+ 
+ proc advertiseMix*(
+     discoveries: seq[IPeerDiscovery], conf: WakuConf
+diff --git a/tests/waku_discovery/test_self_advertisement.nim b/tests/waku_discovery/test_self_advertisement.nim
+index 9946c15..35ce9a4 100644
+--- a/tests/waku_discovery/test_self_advertisement.nim
++++ b/tests/waku_discovery/test_self_advertisement.nim
+@@ -1,6 +1,6 @@
+ {.used.}
+ 
+-import std/[base64, sequtils]
++import std/[base64, os, sequtils]
+ import chronos, results, testutils/unittests
+ import brokers/broker_implement
+ import
+@@ -89,7 +89,60 @@ const CoreFlags =
+ const EdgeFlags = CapabilitiesBitfield.init()
+ const TestShards = @[0'u16, 3'u16]
+ 
++template withDiscoveryServices(advertised, searched: string, body: untyped) =
++  block:
++    let hadAdvertised = existsEnv("LOGOS_DISCOVERY_ADVERTISE_SERVICE")
++    let hadSearched = existsEnv("LOGOS_DISCOVERY_SEARCH_SERVICE")
++    let previousAdvertised = getEnv("LOGOS_DISCOVERY_ADVERTISE_SERVICE")
++    let previousSearched = getEnv("LOGOS_DISCOVERY_SEARCH_SERVICE")
++    putEnv("LOGOS_DISCOVERY_ADVERTISE_SERVICE", advertised)
++    putEnv("LOGOS_DISCOVERY_SEARCH_SERVICE", searched)
++    defer:
++      if hadAdvertised:
++        putEnv("LOGOS_DISCOVERY_ADVERTISE_SERVICE", previousAdvertised)
++      else:
++        delEnv("LOGOS_DISCOVERY_ADVERTISE_SERVICE")
++      if hadSearched:
++        putEnv("LOGOS_DISCOVERY_SEARCH_SERVICE", previousSearched)
++      else:
++        delEnv("LOGOS_DISCOVERY_SEARCH_SERVICE")
++    body
++
+ suite "Self advertisement":
++  asyncTest "advertised and searched services can differ":
++    withDiscoveryServices(
++      "/logos/delivery/discovery-target/1.0.0", LogosDeliveryServiceId
++    ):
++      let kad = FakeBackend.create("service", @["service"])
++      await advertiseSelf(@[IPeerDiscovery(kad)], confWith(CoreFlags), TestShards)
++      check:
++        kad.advertised == @["service:/logos/delivery/discovery-target/1.0.0"]
++        kad.interests == @["service:" & LogosDeliveryServiceId]
++
++  asyncTest "a joiner can search for the target service without advertising it":
++    withDiscoveryServices("", "/logos/delivery/discovery-target/1.0.0"):
++      let kad = FakeBackend.create("service", @["service"])
++      await advertiseSelf(@[IPeerDiscovery(kad)], confWith(CoreFlags), TestShards)
++      check:
++        kad.advertised.len == 0
++        kad.interests == @["service:/logos/delivery/discovery-target/1.0.0"]
++
++  asyncTest "a provider can advertise the target service without searching":
++    withDiscoveryServices("/logos/delivery/discovery-target/1.0.0", ""):
++      let kad = FakeBackend.create("service", @["service"])
++      await advertiseSelf(@[IPeerDiscovery(kad)], confWith(CoreFlags), TestShards)
++      check:
++        kad.advertised == @["service:/logos/delivery/discovery-target/1.0.0"]
++        kad.interests.len == 0
++
++  asyncTest "both discovery service roles can be disabled":
++    withDiscoveryServices("", ""):
++      let kad = FakeBackend.create("service", @["service"])
++      await advertiseSelf(@[IPeerDiscovery(kad)], confWith(CoreFlags), TestShards)
++      check:
++        kad.advertised.len == 0
++        kad.interests.len == 0
++
+   asyncTest "a serving node advertises and registers interest":
+     let kad = FakeBackend.create("service", @["service", "topic", "cap"])
+     await advertiseSelf(@[IPeerDiscovery(kad)], confWith(CoreFlags), TestShards)

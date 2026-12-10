@@ -1,0 +1,25 @@
+diff --git a/libp2p/protocols/service_discovery/registrar.nim b/libp2p/protocols/service_discovery/registrar.nim
+--- a/libp2p/protocols/service_discovery/registrar.nim
++++ b/libp2p/protocols/service_discovery/registrar.nim
+@@ -1,7 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0 OR MIT
+ # Copyright (c) Status Research & Development GmbH
+ 
+-import std/[tables, math, sequtils, net]
++import std/[tables, math, sequtils, net, os]
+ from std/times import getTime, toUnix
+ import chronos, chronicles, results
+ import
+@@ -88,6 +88,12 @@ proc waitingTime*(
+     advertiserIps: seq[IpAddress],
+     now: Moment,
+ ): Duration =
++  # Laboratory builds can measure lookup independently of admission delay.
++  # Signature/advertisement validation still runs before this function.
++  when defined(logosDiscoveryLab):
++    if getEnv("LOGOS_DISCOVERY_ADMISSION_MODE", "standard") == "immediate":
++      return ZeroDuration
++
+   let advertCacheCap = registrar.ads.capacity
+   let c = registrar.ads.len.uint64
+   let c_s = registrar.ads.serviceCacheAdsLen(serviceId)

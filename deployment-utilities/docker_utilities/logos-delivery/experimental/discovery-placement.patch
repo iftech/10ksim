@@ -1,0 +1,14 @@
+diff --git a/libp2p/protocols/service_discovery.nim b/libp2p/protocols/service_discovery.nim
+--- a/libp2p/protocols/service_discovery.nim
++++ b/libp2p/protocols/service_discovery.nim
+@@ -90,6 +90,10 @@ proc bootstrapServiceTable*(
+ 
+   await disco.refreshTable(rtable, forceRefresh = true)
+   debug "Service table bootstrap complete", serviceId
++  # Bootstrap discovers closer registrars after the initial advertisement
++  # selected its peers. Fill the newly populated buckets immediately.
++  if disco.rtManager.serviceStatus.getOrDefault(serviceId) in {Provided, Both}:
++    await disco.maintainRegistrations()
+ 
+ proc new*(
+     T: typedesc[ServiceDiscovery],
