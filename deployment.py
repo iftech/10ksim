@@ -83,14 +83,14 @@ def add_top_level_args(parser: argparse.ArgumentParser):
         default=None,
         required=False,
         help="Output folder to contain all experiment output. "
-        "Path is relative to `__file__/out/` unless given as absolute path. "
-        "Default path uses `__file__/out/{{datetime}}`.",
+        "A relative path is taken under `src/deployments/experiments/out/`. "
+        "Default: `src/deployments/experiments/out/<datetime>_<random>`.",
     )
 
 
 async def main():
     parser = argparse.ArgumentParser(
-        description="A tool to run experiments. Generates deployment yaml with helm and deploys using the given kubeconfig. Dependencies: helm must be installed and in $PATH."
+        description="Run an experiment: deploy it with the given kubeconfig, drive the test, clean up and analyse the run. Needs kubectl in $PATH."
     )
 
     subparsers = parser.add_subparsers(dest="experiment", required=True)

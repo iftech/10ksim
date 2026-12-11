@@ -12,6 +12,7 @@ The current order is:
 BaseExperiment.run(run_post_analysis=True)
   _setup_log_paths()
   _dump_initial_metadata()
+  log the code version (repo, commit, branch)
 
   with log_to_path(out.log):
     with ExitStack():
@@ -24,6 +25,7 @@ BaseExperiment.run(run_post_analysis=True)
   _dump_metadata()
   if run_post_analysis:
     run_post_analysis(self)
+  raise ExperimentFailed if fail_run() was called
 ```
 
 The important rule is: `_run()` should perform the experiment and log domain events. Post-run analysis should consume finalized metadata and run analyzers from `src.analysis`, outside the experiment class.
@@ -32,14 +34,34 @@ Do not call analyzers from inside `_run()` unless there is a specific reason to 
 
 Post-run analysis is best-effort during an experiment run. If the configured analysis reference cannot be loaded, or if the analysis function raises, `run_post_analysis()` logs the exception with the experiment type, analysis reference, metadata path, and output folder, then returns `None`. The completed experiment remains completed. Calling `run_post_analysis()` before `experiment.metadata` exists is still a lifecycle error and raises `ValueError`.
 
-This PR wires this flow for:
+These experiments have a post-run analysis:
 
-- `ConnManagerExperiment`
-- `ShadowGossipsubExperiment`
+| Experiment | Analysis in `src/analysis/post_run/` |
+|---|---|
+| `nimlibp2p` | `nimlibp2p.py` |
+| `nimlibp2p-degraded`, `nimlibp2p-churn`, `nimlibp2p-partition`, `nimlibp2p-partition-cut` | `degraded.py`, `churn.py`, `partition.py` (each runs the `nimlibp2p` analysis first) |
+| `shadow-gossipsub` | `shadow_gossipsub.py` |
+| `logos-messaging` | `logos_messaging.py` |
+| `connmanager` | `connmanager.py` |
+| `service-discovery` | `service_discovery.py` |
 
-Other existing experiments can be migrated in follow-up changes by adding a `post_run_analysis` class attribute and moving analyzer construction under `src/analysis/post_run/`.
+The others can get one by adding a `post_run_analysis` class attribute and a function under `src/analysis/post_run/`.
 
 `Multiple` uses the same mechanism but changes the timing for child experiments. It runs each child with `run_post_analysis=False`, records the children that completed successfully, and runs their configured analyses only after the full sweep finishes. This keeps data pulling and plotting out of the deployment critical path for multi-experiment runs.
+
+## Running It Again
+
+The analysis only needs the run folder. `rerun_post_run` rebuilds the experiment from `metadata.json` and runs its analysis again, as long as the lab still holds the run's logs and metrics:
+
+```shell
+uv run python -m src.analysis.rerun_post_run <run folder>
+```
+
+## Invalid Runs
+
+When a run finishes but its result should not be used (publishes failed, the publish rate was off, a check on the deployed nodes did not hold), `_run()` calls `self.fail_run(reason)` instead of raising. The run carries on, its metadata and analysis are written as usual, and `run()` raises `ExperimentFailed` at the very end so the process exits non-zero. The reason is logged as a `run_invalid` event.
+
+Raising from `_run()` skips metadata and analysis while cleanup still deletes the pods, so the data is lost along with the result.
 
 ## What `_run()` Should Do
 
