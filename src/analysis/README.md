@@ -1,138 +1,121 @@
-# Distributed deployer framework (Template name)
+# Analysis
 
-**Python Version**: 3.11.5
+Everything that happens after a run: reading the node logs, scraping metrics, plotting, and
+publishing to the DST dashboard.
 
-## Yaml config:
+Most of it runs by itself. An experiment that declares a `post_run_analysis` gets analysed
+when it finishes, and the results land in its run folder. How that is wired, and how to add
+it to an experiment, is in [POST_RUN_ANALYSIS.md](POST_RUN_ANALYSIS.md).
 
-### General configuration
-Important parameters for modifying when scrapping for simulation data.
-```
-general_config:
-  times_names: # List of timestamps 
-    - ["timestamp_init", "timestamp_end", "column_name"] # Last value is used to group data in the same spot in the plot
-```
-Example:
-```
-general_config:
-  times_names:
-    - [ "2024-05-15 12:31:00", "2024-05-15 12:47:00", "3K-1mgs-s-1KB" ]
-    - [ "2024-05-15 13:10:00", "2024-05-15 13:30:00", "2K-1mgs-s-1KB" ]
-    - [ "2024-05-15 16:34:00", "2024-05-15 16:56:00", "1K-1mgs-s-1KB" ]
-```
+## What a run gets
 
-### Scrape configuration
+For a `nimlibp2p` run (the scenario runs and `logos-messaging` are close to it):
 
-Scrape parameters like step, interval, and dump location:
 ```
-scrape_config:
-  $__rate_interval: "rate"
-  step: "step"
-  dump_location: "folder_to_dump"
-```
-Example:
-```
-scrape_config:
-  $__rate_interval: "121s"
-  step: "60s"
-  dump_location: "test/nwaku0.32/"
+analysis_data/
+  summary/sent.csv, received.csv   # one row per publish and per delivery
+  delivery_cross_check.json        # deliveries in the logs against the nodes' own counters
+  latency.jpg
+metrics/<metric>/<label>.csv       # one CSV per metric over the run's stable window
+plots/bandwidth.jpg, memory.jpg, connections.jpg
 ```
 
-### Metrics to scrape configuration
+- Delivery and latency come from the node logs in VictoriaLogs, over the window in
+  `metadata.json`.
+- Metrics come from VictoriaMetrics over the run's stable window, which starts a few minutes
+  after the first message and ends just before the last.
+- The log collector can drop lines. The cross-check compares the delivery count from the logs
+  with `libp2p_gossipsub_received_total`, so a loss in the logs is not read as a loss in the
+  network.
 
-Important parameters for which metrics to scrape:
-```
-metrics_to_scrape:
-  scrape_name:
-    query: "query" # Query to extract data from
-    extract_field: "instance" # Instance values, same as in Grafana panels
-    folder_name: "folder" # This will be set inside `dump_location`
-    container: "container-name" # If the metric can be extracted from multiple containers, ie: container_memory_usage_bytes
-    metrics_path: "/metrics_path" # If the metric can be queried from different endpoints, ie: /metrics/cadvisor vs /metrics/resource
-```
-Example of what metrics to select:
-```
-metrics_to_scrape:
-  libp2p_network_in:
-    query: "rate(libp2p_network_bytes_total{direction='in'}[$__rate_interval])"
-    extract_field: "instance"
-    folder_name: "libp2p-in/"
-  libp2p_network_out:
-    query: "rate(libp2p_network_bytes_total{direction='out'}[$__rate_interval])"
-    extract_field: "instance"
-    folder_name: "libp2p-out/"
-  container_memory_bytes:
-    query: "container_memory_usage_bytes"
-    extract_field: "pod-container"
-    folder_name: "container-memory/"
-    endpoint: "/metrics/cadvisor"
-    container: "container-0"
+## Tools
+
+All of them take run folders, the ones holding a `metadata.json`.
+
+```shell
+# Run the post-run analysis again, for example after the analysis failed or changed
+uv run python -m src.analysis.rerun_post_run <run folder> [<run folder> ...]
+
+# Publish runs to the DST dashboard. Needs DST_DASHBOARD_TOKEN; --dry-run prints what would be sent
+uv run python -m src.analysis.publish_run <run folder> [<run folder> ...]
+
+# Get a published run's metrics back into its folder
+uv run python -m src.analysis.fetch_run <run folder> [<run folder> ...]
+
+# Latency CDF and percentile table across runs
+uv run python -m src.analysis.plotting.latency_plotter mplex=<run folder> quic=<run folder>
 ```
 
-Important parameters for plotting:
+The lab drops logs and metrics after its retention period. Publishing a run keeps them on
+the dashboard.
+
+## Comparing runs
+
+The scraped metrics are plain CSVs, so runs are compared by plotting their `metrics/`
+folders together. `plot_run_metrics` draws the standard figures with one series per run:
+
+```python
+from pathlib import Path
+from src.analysis.post_run.metrics import plot_run_metrics
+
+plot_run_metrics(
+    {"mplex": Path("<run>/metrics"), "quic": Path("<other run>/metrics")},
+    Path("comparison"),
+    xlabel="v2.5.0, 1000 nodes",
+)
 ```
-plotting:
-  "name_of_the_plot":
-    "ignore": ["name"] # Pod names that starts with this string
-    "data_points": number_of_points # 1 point per minute
-    "folder": # Folders to get the data from
-      - "folder_name_1"
-      - "folder_name_2"
-    "data": # Specific data from folder that will be used for the plot, needs to match `folder_name` from `metrics_to_scrape`
-       - "data_from_folder"
-    "plot_order": # Order of the plot figures, useful if we work with hashes instead of versions.
-      - "73c29085"
-      - "e95a94a5"
-    "hue": "variable" # Values: "class" or "variable". Coloring of the figures. "variable" if we are working with only one folder. Default: "class"
-    "xlabel_name": "xlabel"
-    "ylabel_name": "ylabel"
-    "scale-x": scale_number # If division is needed. Ie: y axis is bytes, we want KBytes, so we divide by 1000
+
+For anything else, build the plot yourself. A group is one legend entry, a `DataPath` one
+position on the x axis, and a metric one subplot:
+
+```python
+from src.analysis.data.data_file_handler import DataPath
+from src.analysis.plotting.config import PlotConfigBuilder
+from src.analysis.plotting.metrics_plotter import MetricsPlotter
+
+plot = (
+    PlotConfigBuilder(name="bandwidth")
+    .with_metric("libp2p-in")
+    .with_metric("libp2p-out")
+    .with_group("v2.4.0", DataPath(name="1000 nodes", path="<run>/metrics"))
+    .with_group("v2.5.0", DataPath(name="1000 nodes", path="<other run>/metrics"))
+    .build()
+)
+MetricsPlotter(configs=[plot]).create_plots()
 ```
 
-Example of plotting bandwidth comparison between nWaku versions 26 27 and 28:
+`scrape.py` and `log_multi_analysis.py` at the repository root are older templates that
+scrape and analyse several run folders in one go. They are edited before each use (the run
+folders are a list in the file).
+
+## Scraping by hand
+
+`Nimlibp2pScrapeBuilder` builds the scrape for a run from its metadata, or for any time
+range:
+
+```python
+from src.analysis.metrics.libp2p.scrape import Nimlibp2pScrapeBuilder
+from src.analysis.metrics.scrapper import Scrapper
+
+config = (
+    Nimlibp2pScrapeBuilder()
+    .with_exp(metadata)                  # or .with_interval(start, end, name)
+    .with_dump_location("metrics")
+    .with_libp2p_metrics()
+    .build()
+)
+Scrapper(config=config).query_and_dump_metrics()
 ```
-plotting:
-  "bandwidth":
-    "ignore": ["bootstrap", "midstrap"]
-    "data_points": 25
-    "folder":
-      - "test/nwaku0.26/"
-      - "test/nwaku0.27/"
-      - "test/nwaku0.28/"
-    "data":
-      - "libp2p-in"
-      - "libp2p-out"
-    "plot_order":
-      - "73c29085"
-      - "e95a94a5"
-    "hue": "variable"
-    "xlabel_name": "NºNodes-MsgRate"
-    "ylabel_name": "KBytes/s"
-    "scale-x": 1000
+
+## Layout
+
 ```
-We will have as many plots as keywords under `plotting`.
-Inside each plot, we will have as many subplots as metrics in `data`.
-
-
-### Main objectives
-- [X] Automatic deployment of any P2P utils
-  - [X] Waku
-  - [X] Bandwidth usage per node
-  - [X] Log data for analysis
-### Secondary objectives
-- [X] Add QoS parameter support to the 10k tool
-- [X] Run further Waku protocols:
-  - [X] Filter
-  - [X] Lightpush
-  - [X] Store
-  - [X] Peer exchange
-
-
-## Acknowledgment
-
-Inspired in the [Codex](https://codex.storage/) framework https://github.com/codex-storage/cs-codex-dist-tests
-
-**Original Authors**: 
-- [Ben Bierens](https://github.com/benbierens)
-- [Slava Doina](https://github.com/veaceslavdoina)
-- [Shaun Orssaud](https://github.com/Shorssaud)
-- [Eric Mastro](https://github.com/emizzle)
+post_run/            # per-experiment analysis, run when the experiment finishes
+post_run_analysis.py # loads and runs an experiment's post_run_analysis
+rerun_post_run.py, publish_run.py, fetch_run.py   # the tools above
+mesh_analysis/       # log analysis: readers, tracers (log line parsers), analyzers
+metrics/             # scrape configs and the VictoriaMetrics scraper
+plotting/            # MetricsPlotter (box plots from scraped CSVs), latency plots
+data/                # CSV and query-result handling
+kad_dht_analysis.py, gossipsub_priority_queues_analysis.py   # standalone analyses
+```
