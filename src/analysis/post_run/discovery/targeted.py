@@ -16,6 +16,12 @@ from src.deployments.waku.builders.targeted import NETWORK
 from src.deployments.waku.discovery.config import BACKENDS
 
 from . import save_csv
+from .targeted_resources import (
+    resource_columns,
+    resource_summary,
+    searcher_resources,
+    snapshot_summary,
+)
 from .trials import (
     connectivity_diagnostics,
     observation_duration,
@@ -199,6 +205,7 @@ def comparison_rows(backends: dict) -> list[dict]:
         for name, threshold in aggregate["thresholds"].items():
             for key in ("median_seconds_among_reached", "reached", "not_reached", "unattainable"):
                 row[f"{name}_{key}"] = threshold[key]
+        row.update(resource_columns(result))
         rows.append(row)
     return rows
 
@@ -350,6 +357,8 @@ def _backends(trials, truth, targets):
             "pair_count": len(arm_trials),
             "target_peer": truth["backends"][backend].get("target_peer"),
             "aggregate": aggregate(arm_trials),
+            "resources": resource_summary(arm_trials),
+            "searcher_final_snapshot": snapshot_summary(arm_trials),
             "admission_mode": truth.get("admission_mode") if backend == "service" else "disabled",
             "admission_parameters": (
                 truth.get("admission_parameters") if backend == "service" else None
@@ -415,6 +424,8 @@ def run_discovery_analysis(experiment):
         for index in range(trial_count)
         for backend in BACKENDS
     ]
+    for trial in trials:
+        trial["resources"] = searcher_resources(config, experiment.namespace, trial)
     summary = _summary(truth, trials, targets, trial_count, config)
     out = root / "analysis_data"
     out.mkdir(exist_ok=True)

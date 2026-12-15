@@ -89,3 +89,21 @@ restarts can invalidate observations. Latency percentiles include successes only
 The run folder also retains `ground_truth.json`, `setup_logs/` and
 `trials/<round>/<backend>/` for offline analysis. Use `capture_debug_logs: true`
 to include main-container and entry-point logs for connectivity diagnostics.
+
+## Searcher resource use
+
+Once the timed search ends, the runner reads the searcher's `/metrics` once.
+CPU seconds and message bytes include process startup. RSS is memory at the
+time of the read. Check `snapshot_seconds` when comparing short searches.
+
+Post-run analysis also queries cAdvisor for the `waku` container's CPU and
+non-loopback pod traffic from discovery start to success or timeout. This
+includes REST traffic. Set `metrics_url: ""` to skip network queries during
+offline analysis. The default `metrics_step_seconds` is 15. Short searches
+may yield fewer than two readings. Those deltas and counter resets are
+reported as unavailable.
+
+`analysis_data/comparison.csv` shows medians, contributing trial counts and
+sampled durations. `discovery_summary.json` retains each query, its samples
+and the final process snapshot. The [population report](../discovery_population/README.md)
+explains how the protocol byte counters differ.
