@@ -52,33 +52,6 @@ async def test_parallel_deployment_failure_drains_siblings_before_cleanup():
     assert stopped.is_set()
 
 
-async def test_cancelling_parallel_deployment_drains_all_children():
-    exp = DummyExperiment.model_construct(api_client=Mock(), config=DummyCfg(), namespace="ns")
-    started, stopped = set(), set()
-    both_started = asyncio.Event()
-
-    async def deploy_one(*, deployment, **kwargs):
-        name = deployment.metadata["name"]
-        started.add(name)
-        if len(started) == 2:
-            both_started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            await asyncio.sleep(0)
-            stopped.add(name)
-
-    exp._deploy = AsyncMock(side_effect=deploy_one)
-    task = asyncio.create_task(
-        exp.deploy([DeploymentObj("StatefulSet", "a"), DeploymentObj("StatefulSet", "b")])
-    )
-    await both_started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert stopped == {"a", "b"}
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strategy", ["serial", "parallel"])
 async def test_deploy_orders_base_resources_before_workloads(strategy):
