@@ -1,0 +1,19 @@
+experiment: discovery-population
+image:
+  repo: albertodst/logos-delivery
+  tag: v0.41.0-discovery-zero-params
+admission_mode: zero-parameters
+generic_service_id: /logos/delivery
+num_nodes: 500
+num_bootstrap_nodes: 1
+max_connections: 1000
+relay_peer_target: 500
+bootstrap_max_connections: 1000
+duration_seconds: 2400
+poll_interval_seconds: 10
+request_concurrency: 32
+startup_timeout: 300
+startup_poll_interval_seconds: 5
+local_request_timeout_seconds: 3
+kad_service_lookup_interval: 60
+kad_random_lookup_interval: 0
