@@ -1,0 +1,60 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+from kubernetes.client import ApiClient
+
+from src.deployments.experiments.discovery.experiment import DiscoveryExperiment
+from src.deployments.waku.discovery.registration import RegistrationTracker
+
+
+async def test_two_rounds_keep_one_provider_per_network_and_use_fresh_searchers(tmp_path, mocker):
+    deploy = mocker.patch.object(DiscoveryExperiment, "deploy")
+    with ApiClient() as api:
+        exp = DiscoveryExperiment(
+            api_client=api,
+            namespace="test",
+            dry_run=True,
+            output_folder=tmp_path,
+            events_log_path=tmp_path / "events.log",
+            config={"image": {"repo": "delivery", "tag": "test"}, "num_nodes": 3, "num_trials": 2},
+        )
+        await exp._run()
+
+    groups = {
+        g.metadata.name: g
+        for call in deploy.await_args_list
+        for g in call.args[0]
+        if g.kind == "StatefulSet"
+    }
+    assert len(groups) == 10  # Bootstrap, background, target and two probes per backend.
+    for backend in ("service", "discv5"):
+        prefix = f"discovery-{backend}"
+        target = groups[f"{prefix}-target"].spec.template.spec.containers[0]
+        assert {v.name: v.value for v in target.env}[
+            "LOGOS_DISCOVERY_ADVERTISE_SERVICE"
+        ] == exp.config.target_service_id
+        for index in range(2):
+            probe = groups[f"{prefix}-probe-{index}"].spec.template.spec.containers[0]
+            env = {v.name: v.value for v in probe.env}
+            assert env["LOGOS_DISCOVERY_SEARCH_SERVICE"] == exp.config.target_service_id
+            assert env["LOGOS_DISCOVERY_ADVERTISE_SERVICE"] == ""
+            (seed,) = [arg for arg in probe.args if "-bootstrap-node=" in arg]
+            assert f"{prefix}-background-" in seed and seed not in target.args
+
+
+def test_registration_requires_unambiguous_remote_acceptance_and_expires(tmp_path):
+    tracker = RegistrationTracker("target", "/rare", {"abc1xyz", "abc2xyz"}, tmp_path / "events")
+    now = datetime.now(timezone.utc)
+
+    def event(message, **data):
+        return json.dumps({"ts": now.isoformat(), "msg": message, "serviceId": "hash", **data})
+
+    tracker.update(event("Added provided service", service="/rare"), now)
+    for registrar in ("target", "abc...xyz"):
+        tracker.update(event("Advert accepted", registrar=registrar), now)
+    assert tracker.result(1) is None
+    acceptance = event("Advert accepted", registrar="abc1xyz")
+    tracker.update(acceptance, now)
+    assert tracker.result(1)["registrar_id"] == "abc1xyz"
+    tracker.update(acceptance, now + timedelta(seconds=900))
+    assert tracker.result(1) is None

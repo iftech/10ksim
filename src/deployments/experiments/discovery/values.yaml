@@ -1,0 +1,30 @@
+experiment: discovery
+# Upstream v0.41.0 logic with only SAFETY_PARAM and IP_SIM_COEFF set to zero.
+# The image also configures application service names and adds jq.
+image:
+  repo: albertodst/logos-delivery
+  tag: v0.41.0-discovery-zero-params
+admission_mode: zero-parameters
+target_service_id: /logos/delivery/discovery-target/1.0.0
+generic_service_id: /logos/delivery
+num_nodes: 500
+max_connections: 1000
+relay_peer_target: 500
+bootstrap_max_connections: 1000
+random_seed: 0
+num_bootstrap_nodes: 1
+num_trials: 30
+request_concurrency: 16
+log_poll_interval_seconds: 2
+bootstrap_warmup_seconds: 120
+warmup_seconds: 1200
+registration_timeout: 3600
+min_remote_registrars: 1
+target_settle_seconds: 10
+duration_seconds: 120
+stop_when_found: true
+capture_debug_logs: false
+poll_interval_seconds: 1
+useful_peers: 6
+kad_service_lookup_interval: 60
+kad_random_lookup_interval: 0
