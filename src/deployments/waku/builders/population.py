@@ -14,6 +14,7 @@ from kubernetes.client import (
     V1Volume,
     V1VolumeMount,
 )
+
 from src.deployments.waku.builders.discovery import REST_PORT
 from src.deployments.waku.discovery.client import START_MARKERS
 
