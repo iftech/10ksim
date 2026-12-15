@@ -11,6 +11,7 @@ from src.deployments.waku.builders.helpers import WAKU_CONTAINER_NAME
 from src.deployments.waku.builders.population import COLLECTOR
 
 from .client import node_identity, pod_metadata, stable_inventory
+from .network import write_json
 from .sampler import decode_result
 
 
@@ -104,7 +105,7 @@ class PopulationExports:
         self.exp.log_event({"event": event, "pod": pod, "error": str(error)})
 
     def _save_record(self, pod, record):
-        (self.root / "nodes" / f"{pod}.json").write_text(json.dumps(record, indent=2) + "\n")
+        write_json(self.root / "nodes" / f"{pod}.json", record)
 
     async def _receive(self, pod, final):
         backend = self.pending[pod]

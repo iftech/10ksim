@@ -1,6 +1,9 @@
 """Start isolated networks and seed participants from their own bootstrap nodes."""
 
 import asyncio
+import json
+from contextlib import contextmanager
+from pathlib import Path
 
 from src.deployments.core.k8s_namespace import ensure_namespace
 from src.deployments.waku.builders.discovery import DiscoveryBuilder
@@ -45,3 +48,20 @@ async def deploy_bootstraps(exp, builder: DiscoveryBuilder):
 
 def pod_names(group) -> list[str]:
     return [f"{group.metadata.name}-{i}" for i in range(group.spec.replicas)]
+
+
+def write_json(path: Path, value) -> None:
+    path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+@contextmanager
+def track_status(truth):
+    """Keep the saved status accurate when setup or measurement is interrupted."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        truth.update(setup_status="cancelled", setup_error="Experiment cancelled")
+        raise
+    except Exception as error:
+        truth.update(setup_status="failed", setup_error=str(error))
+        raise
