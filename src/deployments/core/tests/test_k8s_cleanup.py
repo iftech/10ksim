@@ -129,8 +129,12 @@ class TestCleanupResources:
 
         cleanup_resources({"StatefulSet": ["nodes-0", "nodes-1"]}, "ns", api_client=MagicMock())
 
-        apps.delete_namespaced_stateful_set.assert_any_call("nodes-0", "ns")
-        apps.delete_namespaced_stateful_set.assert_any_call("nodes-1", "ns")
+        apps.delete_namespaced_stateful_set.assert_any_call(
+            "nodes-0", "ns", propagation_policy="Foreground"
+        )
+        apps.delete_namespaced_stateful_set.assert_any_call(
+            "nodes-1", "ns", propagation_policy="Foreground"
+        )
         assert apps.delete_namespaced_stateful_set.call_count == 2
 
     def test_404_is_swallowed(self, mocker):
