@@ -1,5 +1,4 @@
 # Python Imports
-import asyncio
 import json
 import logging
 import os
@@ -46,6 +45,7 @@ from src.deployments.core.k8s_deploy import kubectl_apply
 from src.deployments.core.k8s_object import k8s_obj_to_dict
 from src.deployments.core.k8s_rollout import wait_for_rollout
 from src.deployments.registry import registry as experiment_registry
+from src.deployments.utils.async_utils import gather_cancel_on_error
 from src.deployments.utils.flatten import flatten
 from src.deployments.utils.parser import _config_model_fields_to_args
 from src.utils.cli_utils import flag_exists
@@ -205,16 +205,7 @@ class BaseExperiment(ABC, BaseModel, Generic[TCfg]):
 
         async def deploy_batch(items):
             if strategy == "parallel":
-                tasks = [asyncio.create_task(deploy_one(dep)) for dep in items]
-                try:
-                    await asyncio.gather(*tasks)
-                except BaseException:
-                    # A failed/cancelled batch must not leave deployments running
-                    # while run() unwinds the resource-cleanup stack.
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    raise
+                await gather_cancel_on_error(*(deploy_one(dep) for dep in items))
             else:
                 for item in items:
                     await deploy_one(item)
