@@ -1,48 +1,32 @@
 """Attach a local peer sampler to each resident of a discovery network."""
 
-from pathlib import Path
-
 from kubernetes.client import (
     V1Container,
-    V1EmptyDirVolumeSource,
     V1EnvVar,
     V1EnvVarSource,
     V1ExecAction,
     V1ObjectFieldSelector,
     V1Probe,
     V1ResourceRequirements,
-    V1Volume,
-    V1VolumeMount,
 )
 
-from src.deployments.waku.builders.discovery import REST_PORT
+from src.deployments.waku.builders.discovery import REST_PORT, SCRIPTS, wrap_node
 from src.deployments.waku.discovery.client import START_MARKERS
 
 COLLECTOR = "discovery-sampler"
 DIRECTORY = "/discovery-observations"
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "discovery" / "scripts"
-
 
 def add_collector(group, config, backend):
-    """Attach to residents only; the Delivery binary and all protocol flags stay intact."""
-    spec = group.spec.template.spec
-    node = spec.containers[0]
-    node.args = ["discovery-node", *node.command, *node.args]
-    node.command = ["/bin/sh", "-ec", (SCRIPTS / "node_wrapper.sh").read_text()]
-    node.env.extend(
-        [
-            V1EnvVar(name="OBS_DIR", value=DIRECTORY),
-            V1EnvVar(name="OBS_MARKER", value=START_MARKERS[backend]),
-        ]
+    mount = wrap_node(
+        group,
+        "node_wrapper.sh",
+        {"OBS_DIR": DIRECTORY, "OBS_MARKER": START_MARKERS[backend]},
+        "observations",
+        DIRECTORY,
+        "32Mi",
     )
-    mount = V1VolumeMount(name="observations", mount_path=DIRECTORY)
-    node.volume_mounts = [*(node.volume_mounts or []), mount]
-    spec.volumes = [
-        *(spec.volumes or []),
-        V1Volume(name="observations", empty_dir=V1EmptyDirVolumeSource(size_limit="32Mi")),
-    ]
-    spec.containers.append(_sampler(config, backend, mount))
+    group.spec.template.spec.containers.append(_sampler(config, backend, mount))
     return group
 
 

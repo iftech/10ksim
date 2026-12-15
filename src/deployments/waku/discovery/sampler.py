@@ -81,16 +81,4 @@ class PopulationClient(DiscoveryClient):
         return await self._request(list_all)
 
     async def result(self, pod):
-        # Accept both plain log text and JSON errors from the Kubernetes proxy.
-        return await self._request(
-            self.transport.call_api,
-            "/api/v1/namespaces/{namespace}/pods/{name}/log",
-            "GET",
-            path_params={"namespace": self.namespace, "name": pod},
-            query_params=[("container", COLLECTOR), ("timestamps", False)],
-            header_params={"Accept": "*/*"},
-            response_type="str",
-            auth_settings=["BearerToken"],
-            _return_http_data_only=True,
-            _request_timeout=(5, 15),
-        )
+        return await self.pod_logs(pod, COLLECTOR)

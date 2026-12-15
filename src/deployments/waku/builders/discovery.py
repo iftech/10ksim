@@ -1,9 +1,11 @@
 """Delivery nodes on separate discv5 and service discovery networks."""
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from kubernetes.client import (
     V1ContainerPort,
+    V1EmptyDirVolumeSource,
     V1EnvVar,
     V1EnvVarSource,
     V1HTTPGetAction,
@@ -13,6 +15,8 @@ from kubernetes.client import (
     V1Service,
     V1ServicePort,
     V1StatefulSet,
+    V1Volume,
+    V1VolumeMount,
 )
 
 from src.deployments.core.builders import StatefulSetBuilder
@@ -34,7 +38,12 @@ METRICS_PORT = 8008
 
 
 def node_args(
-    config: NodeConfig, backend: Backend, bootstrap_entries: list[str], *, bootstrap: bool = False
+    config: NodeConfig,
+    backend: Backend,
+    bootstrap_entries: list[str],
+    *,
+    bootstrap: bool = False,
+    log_level: str = "DEBUG",
 ) -> list[str]:
     if backend not in BACKENDS:
         raise ValueError(f"Unknown discovery backend: {backend}")
@@ -73,7 +82,7 @@ def node_args(
         "metrics-server-address": "0.0.0.0",
         "metrics-server-port": str(METRICS_PORT),
         # The discv5 search-start marker is DEBUG; both arms use identical logging.
-        "log-level": "DEBUG",
+        "log-level": log_level,
         "log-format": "JSON",
     }
     if service:
@@ -94,7 +103,7 @@ def node_args(
     ]
 
 
-def _container(config: NodeConfig, args: list[str]) -> ContainerConfig:
+def _container(config: NodeConfig, args: list[str], advertise: str, search: str) -> ContainerConfig:
     return ContainerConfig(
         name=WAKU_CONTAINER_NAME,
         image=config.image,
@@ -109,8 +118,8 @@ def _container(config: NodeConfig, args: list[str]) -> ContainerConfig:
                     field_ref=V1ObjectFieldSelector(field_path="status.podIP")
                 ),
             ),
-            V1EnvVar(name="LOGOS_DISCOVERY_ADVERTISE_SERVICE", value=config.generic_service_id),
-            V1EnvVar(name="LOGOS_DISCOVERY_SEARCH_SERVICE", value=config.generic_service_id),
+            V1EnvVar(name="LOGOS_DISCOVERY_ADVERTISE_SERVICE", value=advertise),
+            V1EnvVar(name="LOGOS_DISCOVERY_SEARCH_SERVICE", value=search),
         ],
         ports=[
             V1ContainerPort(name="rest", container_port=REST_PORT),
@@ -166,12 +175,23 @@ class DiscoveryBuilder:
         role: str,
         replicas: int,
         entries: list[str],
+        *,
+        advertise: str | None = None,
+        search: str | None = None,
+        log_level: str = "DEBUG",
     ) -> V1StatefulSet:
         name = self.name(backend, role)
-        args = node_args(config, backend, entries, bootstrap=role == "bootstrap")
-        pod = PodSpecConfig(
-            container_configs=[_container(config, args)], termination_grace_period_seconds=10
+        args = node_args(
+            config, backend, entries, bootstrap=role == "bootstrap", log_level=log_level
         )
+        # Empty advertisement makes a searcher a consumer only.
+        container = _container(
+            config,
+            args,
+            config.generic_service_id if advertise is None else advertise,
+            search or config.generic_service_id,
+        )
+        pod = PodSpecConfig(container_configs=[container], termination_grace_period_seconds=10)
         spec = StatefulSetSpecConfig(
             service_name=self.name(backend, "nodes"),
             replicas=replicas,
@@ -188,3 +208,22 @@ class DiscoveryBuilder:
         for key, value in self.labels(backend).items():
             builder.with_label(key, value)
         return builder.with_label("group", name).build()
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "discovery" / "scripts"
+
+
+def wrap_node(group, script, env, volume, directory, size):
+    """Run a local script with the original Delivery command and a shared emptyDir."""
+    spec = group.spec.template.spec
+    node = spec.containers[0]
+    node.args = ["discovery-node", *node.command, *node.args]
+    node.command = ["/bin/sh", "-ec", (SCRIPTS / script).read_text()]
+    node.env.extend(V1EnvVar(name=k, value=v) for k, v in env.items())
+    mount = V1VolumeMount(name=volume, mount_path=directory)
+    node.volume_mounts = [*(node.volume_mounts or []), mount]
+    spec.volumes = [
+        *(spec.volumes or []),
+        V1Volume(name=volume, empty_dir=V1EmptyDirVolumeSource(size_limit=size)),
+    ]
+    return mount

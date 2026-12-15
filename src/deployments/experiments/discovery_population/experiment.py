@@ -1,7 +1,5 @@
 """Observe all residents from the moment their discovery protocol starts."""
 
-import asyncio
-import json
 from contextlib import asynccontextmanager
 
 from src.deployments.experiments.base_experiment import BaseExperiment
@@ -16,6 +14,8 @@ from src.deployments.waku.discovery.network import (
     discovery_entry,
     pod_names,
     prepare_namespace,
+    track_status,
+    write_json,
 )
 from src.deployments.waku.discovery.sampler import PopulationClient
 
@@ -62,14 +62,9 @@ class DiscoveryPopulationExperiment(BaseExperiment[ExpConfig]):
             self.api_client, self.namespace, request_concurrency=self.config.request_concurrency
         )
         try:
-            yield client, truth
-            truth["setup_status"] = "completed"
-        except asyncio.CancelledError:
-            truth.update(setup_status="cancelled", setup_error="Experiment cancelled")
-            raise
-        except Exception as error:
-            truth.update(setup_status="failed", setup_error=str(error))
-            raise
+            with track_status(truth):
+                yield client, truth
+                truth["setup_status"] = "completed"
         finally:
             await client.close()
             if not self.dry_run:
@@ -106,7 +101,7 @@ class DiscoveryPopulationExperiment(BaseExperiment[ExpConfig]):
         await PopulationExports(self, client, truth["backends"]).collect(NETWORK.app)
 
     def _save_inventory(self, truth):
-        (self.output_folder / "ground_truth.json").write_text(json.dumps(truth, indent=2) + "\n")
+        write_json(self.output_folder / "ground_truth.json", truth)
 
     async def _validate_population(self, client, truth):
         identities = []
