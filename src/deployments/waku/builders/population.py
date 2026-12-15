@@ -10,7 +10,8 @@ from kubernetes.client import (
     V1ResourceRequirements,
 )
 
-from src.deployments.waku.builders.discovery import REST_PORT, SCRIPTS, wrap_node
+from src.analysis.metrics.discovery import METRIC_PATTERN
+from src.deployments.waku.builders.discovery import METRICS_PORT, REST_PORT, SCRIPTS, wrap_node
 from src.deployments.waku.discovery.client import START_MARKERS
 
 COLLECTOR = "discovery-sampler"
@@ -48,6 +49,8 @@ def _sampler(config, backend, mount):
                 for key, value in {
                     "OBS_DIR": DIRECTORY,
                     "OBS_BACKEND": backend,
+                    "OBS_METRIC_PATTERN": METRIC_PATTERN,
+                    "OBS_METRICS_URL": f"http://127.0.0.1:{METRICS_PORT}/metrics",
                     "OBS_URL": f"http://127.0.0.1:{REST_PORT}",
                     "OBS_DURATION": config.duration_seconds,
                     "OBS_INTERVAL": config.poll_interval_seconds,

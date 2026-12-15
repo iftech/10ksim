@@ -12,6 +12,14 @@ mono() { awk '{print $1}' /proc/uptime; }
 math() { awk "BEGIN {printf \"%.6f\", ($*)}"; }
 fetch() { curl --silent --show-error --fail --connect-timeout 1 --max-time "$OBS_REQUEST_TIMEOUT" "$OBS_URL$1" -o "$2" 2> "$OBS_DIR/curl.error"; }
 
+collect_metrics() {
+    : > "$OBS_DIR/metrics.txt"
+    if [ -n "${OBS_METRICS_URL:-}" ] && curl -fsS --max-time 1 "$OBS_METRICS_URL" -o "$OBS_DIR/metrics.tmp" 2>/dev/null; then
+        awk -v pattern="$OBS_METRIC_PATTERN" '$0 ~ pattern' "$OBS_DIR/metrics.tmp" > "$OBS_DIR/metrics.txt"
+    fi
+    awk '$1 ~ /:$/ && $1 != "lo:" {rx+=$2; tx+=$10; n++} END {if(n) printf "pod_rx_bytes %.0f\npod_tx_bytes %.0f\n",rx,tx}' /proc/net/dev >> "$OBS_DIR/metrics.txt"
+}
+
 parse_peers() {
     jq -ce '
           if type != "array" then error("Expected peer list") else . end |
@@ -96,6 +104,8 @@ next=$(elapsed)
 while [ "$(math "$(elapsed) < $OBS_DURATION")" = '1.000000' ]; do
     request_start=$(elapsed)
     sample_error=''
+    collect_metrics
+    metric_time=$(elapsed)
     if fetch /admin/v1/peers "$OBS_DIR/peers.tmp"; then
         if parse_peers; then
             save_delta
@@ -110,9 +120,10 @@ while [ "$(math "$(elapsed) < $OBS_DURATION")" = '1.000000' ]; do
     fi
     end=$(elapsed)
     jq -c --arg pod "$POD_NAME" --arg backend "$OBS_BACKEND" \
+      --rawfile metrics "$OBS_DIR/metrics.txt" --argjson metric_time "$metric_time" \
       --argjson begin "$request_start" --argjson finish "$end" \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" \
-      '. + {pod:$pod,backend:$backend,request_started_seconds:$begin,elapsed_seconds:$finish,timestamp:$ts}' \
+      '. + {metrics:$metrics,metric_seconds:$metric_time,pod:$pod,backend:$backend,request_started_seconds:$begin,elapsed_seconds:$finish,timestamp:$ts}' \
       "$OBS_DIR/delta.json" >> "$OBS_DIR/samples.jsonl"
     # Skip missed intervals; do not create catch-up request bursts.
     next=$(math "$next + $OBS_INTERVAL")
