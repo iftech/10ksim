@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -51,11 +52,20 @@ def _dashboard(monkeypatch, post, existing, rows):
     deleted = []
 
     def get(url, **kwargs):
-        if url == "http://dash/experiments":
-            return _Response(200, [e for e in ({"id": "e0", "title": "other"}, existing) if e])
-        name = url.removeprefix("http://dash/experiments/e1/datasets/").removesuffix("/data")
+        experiments = [dict(e) for e in ({"id": "e0", "title": "other"}, existing) if e]
+        path = url.removeprefix("http://dash/experiments").strip("/").split("/")
+        if path == [""]:
+            return _Response(200, experiments)
+        found = next((e for e in experiments if e["id"] == path[0]), None)
+        if found is None:
+            return _Response(404)
+        if len(path) == 1:
+            return _Response(200, found)
+        name, kind = path[2], path[3]
         if isinstance(rows.get(name), Exception):
             raise rows[name]
+        if kind == "meta":
+            return _Response(200, {"rowCount": rows.get(name)})
         if name not in rows:
             return _Response(404)
         return _Response(200, {"data": [{}] * rows[name]})
@@ -71,6 +81,18 @@ def _dashboard(monkeypatch, post, existing, rows):
         publish_module.requests, "delete", lambda url, **k: deleted.append(url) or _Response(204)
     )
     return deleted
+
+
+def _clock(monkeypatch, on_sleep=lambda: None):
+    """Time that passes only while publish sleeps."""
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        on_sleep()
+
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(publish_module, "time", clock)
 
 
 def _vm(monkeypatch, discovered, metrics):
@@ -139,7 +161,7 @@ def test_a_created_experiment_that_fails_its_check_is_removed(monkeypatch, rows,
     ],
 )
 def test_an_experiment_already_there_is_checked_but_never_removed(monkeypatch, datasets, rows, bad):
-    monkeypatch.setattr(publish_module, "SETTLE_LIMIT_S", 0)
+    _clock(monkeypatch)
     existing = {"id": "e1", "title": "run", "datasets": [{"name": n} for n in datasets]}
     deleted = _dashboard(monkeypatch, _Response(409), existing, rows)
 
@@ -155,7 +177,7 @@ def test_a_create_that_times_out_is_checked_once_the_dashboard_has_stored_it(mon
     existing = {"id": "e1", "title": "run", "datasets": BODY["datasets"]}
     rows = {"mesh-peers": 3}
     deleted = _dashboard(monkeypatch, requests.ReadTimeout(), existing, rows)
-    monkeypatch.setattr(publish_module.time, "sleep", lambda s: rows.update(received=5))
+    _clock(monkeypatch, lambda: rows.update(received=5))
 
     assert publish(BODY, token="t", url="http://dash", expected={"received": 5}) == "e1"
     assert deleted == []
@@ -163,6 +185,17 @@ def test_a_create_that_times_out_is_checked_once_the_dashboard_has_stored_it(mon
 
 def test_a_create_that_times_out_and_fails_on_the_dashboard_raises(monkeypatch):
     _dashboard(monkeypatch, requests.ReadTimeout(), None, {})
+
+    with pytest.raises(PublishError, match="removed it"):
+        publish(BODY, token="t", url="http://dash")
+
+
+def test_a_create_removed_while_waiting_raises_even_if_its_title_comes_back(monkeypatch):
+    existing = {"id": "e1", "title": "run", "datasets": BODY["datasets"]}
+    rows = {"mesh-peers": 3}
+    _dashboard(monkeypatch, requests.ReadTimeout(), existing, rows)
+    # The dashboard removes e1 and another publish stores the same title as e2.
+    _clock(monkeypatch, lambda: existing.update(id="e2") or rows.update(received=5))
 
     with pytest.raises(PublishError, match="removed it"):
         publish(BODY, token="t", url="http://dash")
