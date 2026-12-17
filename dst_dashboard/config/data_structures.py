@@ -107,6 +107,7 @@ class ExperimentConfig(BaseModel):
     github_pr: Optional[str] = None  # Pull request URL
     docker_image: Optional[str] = None  # Docker image reference
     date: Optional[str] = None  # ISO date string (YYYY-MM-DD)
+    processing: bool = False  # True while its datasets and panels are being fetched
 
 
 class DashboardFullConfig(BaseModel):

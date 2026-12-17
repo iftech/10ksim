@@ -63,21 +63,6 @@ def get_dataset(experiment_id: str, dataset_name: str, request: Request):
     raise HTTPException(status_code=404, detail="Dataset not found")
 
 
-@router.get("/{dataset_name}/meta")
-def get_dataset_meta(experiment_id: str, dataset_name: str, request: Request):
-    """Rows stored for a dataset, without loading them; rowCount is null until it is stored."""
-    db = DSTDatabase()
-
-    experiment_data = db.get_experiment(experiment_id)
-    if experiment_data is None:
-        raise HTTPException(status_code=404, detail="Experiment not found")
-    if not any(d["name"] == dataset_name for d in experiment_data["datasets"]):
-        raise HTTPException(status_code=404, detail="Dataset not found")
-
-    meta = db.get_dataset_metadata(experiment_id, dataset_name)
-    return {"name": dataset_name, "rowCount": meta["row_count"] if meta else None}
-
-
 @router.get("/{dataset_name}/data")
 def get_dataset_data(experiment_id: str, dataset_name: str, request: Request):
     """Get cached dataset data.

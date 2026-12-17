@@ -110,18 +110,22 @@ class ExperimentProcessor(PanelProcessor):
         else:
             logger.info(f"Storing new experiment '{experiment_id}' in database")
 
-        self.db.store_experiment(experiment_dict)
+        self.db.store_experiment(experiment_dict | {"processing": True})
+        try:
+            # 2. Process datasets (datasets depend on datasources)
+            dataset_count = self.process_experiment_datasets(experiment)
+            logger.info(
+                f"Processed {dataset_count}/{len(experiment.datasets)} datasets for experiment '{experiment_id}'"
+            )
 
-        # 2. Process datasets (datasets depend on datasources)
-        dataset_count = self.process_experiment_datasets(experiment)
-        logger.info(
-            f"Processed {dataset_count}/{len(experiment.datasets)} datasets for experiment '{experiment_id}'"
-        )
-
-        # 3. Process panels (panels depend on datasets)
-        panel_count = self.process_experiment_panels(experiment)
-        logger.info(
-            f"Processed {panel_count}/{len(experiment.panels)} panels for experiment '{experiment_id}'"
-        )
+            # 3. Process panels (panels depend on datasets)
+            panel_count = self.process_experiment_panels(experiment)
+            logger.info(
+                f"Processed {panel_count}/{len(experiment.panels)} panels for experiment '{experiment_id}'"
+            )
+        finally:
+            # No upsert: the experiment may have been deleted meanwhile.
+            self.db.experiments.update_one({"id": experiment_id}, {"$set": {"processing": False}})
+            experiment.processing = False
 
         return experiment_id

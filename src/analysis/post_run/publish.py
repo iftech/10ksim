@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import requests
 
@@ -331,45 +331,41 @@ def _left(title: str, deadline: float) -> float:
     left = deadline - time.monotonic()
     if left <= 0:
         raise PublishError(
-            f"`{title}` still has datasets not stored after {SETTLE_LIMIT_S} s; "
+            f"`{title}` is still being processed after {SETTLE_LIMIT_S} s; "
             "check it on the dashboard or delete it"
         )
     return left
 
 
-def _stored(experiment: dict, url: str, timeout: Callable[[], float]) -> bool:
-    """Whether every dataset has its rows stored, from the dataset metadata."""
-    for dataset in experiment["datasets"]:
-        response = requests.get(
-            f"{url}/experiments/{experiment['id']}/datasets/{dataset['name']}/meta",
-            timeout=timeout(),
-        )
-        response.raise_for_status()
-        if response.json()["rowCount"] is None:
-            return False
-    return True
-
-
 def _settled(title: str, url: str) -> Optional[dict]:
-    """The experiment once the dashboard has stored all its datasets, or None if it removed it."""
+    """The experiment once the dashboard has finished processing it, or None if it removed it."""
     deadline = time.monotonic() + SETTLE_LIMIT_S
-
-    def timeout() -> float:
-        return min(TIMEOUT_S, _left(title, deadline))
-
-    found = _find(title, url)
-    if found is None:
-        return None
-    while True:
-        response = requests.get(f"{url}/experiments/{found['id']}", timeout=timeout())
+    experiment = _find(title, url)
+    while experiment is not None and experiment.get("processing"):
+        logger.info(f"`{title}` is still being processed; checking again in {SETTLE_POLL_S} s")
+        time.sleep(min(SETTLE_POLL_S, _left(title, deadline)))
+        response = requests.get(
+            f"{url}/experiments/{experiment['id']}", timeout=min(TIMEOUT_S, _left(title, deadline))
+        )
         if response.status_code == 404:
             return None
         response.raise_for_status()
         experiment = response.json()
-        if _stored(experiment, url, timeout):
-            return experiment
-        logger.info(f"`{title}` is still being processed; checking again in {SETTLE_POLL_S} s")
-        time.sleep(min(SETTLE_POLL_S, _left(title, deadline)))
+    return experiment
+
+
+def _windows(experiment: dict) -> Dict[str, Tuple[str, ...]]:
+    """Each dataset's time range in UTC; the dashboard returns them without a zone."""
+    return {
+        d["name"]: tuple(_utc(datetime.fromisoformat(d["timeRange"][k])) for k in ("start", "end"))
+        for d in experiment["datasets"]
+    }
+
+
+def _differs(body: dict, experiment: dict) -> List[str]:
+    """Datasets missing on one side, or stored over another time range than `body` asks."""
+    sent, stored = _windows(body), _windows(experiment)
+    return sorted(n for n in sent.keys() | stored.keys() if sent.get(n) != stored.get(n))
 
 
 def _bad_datasets(
@@ -407,6 +403,9 @@ def publish(
         existing = _settled(title, url)
         if existing is None:
             raise PublishError(f"`{title}` failed on the dashboard, which removed it")
+        differs = _differs(body, existing) if response is None else []
+        if differs:
+            raise PublishError(f"`{title}` on the dashboard is not this publish: {differs} differ")
         names = [d["name"] for d in existing["datasets"]]
         missing = [d["name"] for d in body["datasets"] if d["name"] not in names]
         if missing:

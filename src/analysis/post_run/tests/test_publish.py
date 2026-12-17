@@ -23,7 +23,16 @@ EXP = {
         },
     },
 }
-BODY = {"title": "run", "datasets": [{"name": "mesh-peers"}, {"name": "received"}]}
+WINDOW = {"start": "2026-09-16T10:10:00+00:00", "end": "2026-09-16T10:16:30+00:00"}
+BODY = {
+    "title": "run",
+    "datasets": [{"name": n, "timeRange": WINDOW} for n in ("mesh-peers", "received")],
+}
+
+
+def _stored(names=("mesh-peers", "received"), start="2026-09-16T10:10:00"):
+    """Datasets as the dashboard returns them, with times that have no zone."""
+    return [{"name": n, "timeRange": {"start": start, "end": "2026-09-16T10:16:30"}} for n in names]
 
 
 class _Response:
@@ -61,11 +70,9 @@ def _dashboard(monkeypatch, post, existing, rows):
             return _Response(404)
         if len(path) == 1:
             return _Response(200, found)
-        name, kind = path[2], path[3]
+        name = path[2]
         if isinstance(rows.get(name), Exception):
             raise rows[name]
-        if kind == "meta":
-            return _Response(200, {"rowCount": rows.get(name)})
         if name not in rows:
             return _Response(404)
         return _Response(200, {"data": [{}] * rows[name]})
@@ -161,7 +168,7 @@ def test_a_created_experiment_that_fails_its_check_is_removed(monkeypatch, rows,
     ],
 )
 def test_an_experiment_already_there_is_checked_but_never_removed(monkeypatch, datasets, rows, bad):
-    _clock(monkeypatch)
+    _clock(monkeypatch, lambda: pytest.fail("waited on an experiment not being processed"))
     existing = {"id": "e1", "title": "run", "datasets": [{"name": n} for n in datasets]}
     deleted = _dashboard(monkeypatch, _Response(409), existing, rows)
 
@@ -173,13 +180,26 @@ def test_an_experiment_already_there_is_checked_but_never_removed(monkeypatch, d
     assert deleted == []
 
 
-def test_a_create_that_times_out_is_checked_once_the_dashboard_has_stored_it(monkeypatch):
-    existing = {"id": "e1", "title": "run", "datasets": BODY["datasets"]}
+@pytest.mark.parametrize("finishes, error", [(True, None), (False, "still being processed")])
+def test_a_create_that_times_out_is_checked_once_the_dashboard_has_processed_it(
+    monkeypatch, finishes, error
+):
+    existing = {"id": "e1", "title": "run", "datasets": _stored(), "processing": True}
     rows = {"mesh-peers": 3}
     deleted = _dashboard(monkeypatch, requests.ReadTimeout(), existing, rows)
-    _clock(monkeypatch, lambda: rows.update(received=5))
 
-    assert publish(BODY, token="t", url="http://dash", expected={"received": 5}) == "e1"
+    def processed():
+        if finishes:
+            existing["processing"] = False
+            rows["received"] = 5
+
+    _clock(monkeypatch, processed)
+
+    if error is None:
+        assert publish(BODY, token="t", url="http://dash", expected={"received": 5}) == "e1"
+    else:
+        with pytest.raises(PublishError, match=error):
+            publish(BODY, token="t", url="http://dash", expected={"received": 5})
     assert deleted == []
 
 
@@ -191,14 +211,29 @@ def test_a_create_that_times_out_and_fails_on_the_dashboard_raises(monkeypatch):
 
 
 def test_a_create_removed_while_waiting_raises_even_if_its_title_comes_back(monkeypatch):
-    existing = {"id": "e1", "title": "run", "datasets": BODY["datasets"]}
+    existing = {"id": "e1", "title": "run", "datasets": _stored(), "processing": True}
     rows = {"mesh-peers": 3}
     _dashboard(monkeypatch, requests.ReadTimeout(), existing, rows)
     # The dashboard removes e1 and another publish stores the same title as e2.
-    _clock(monkeypatch, lambda: existing.update(id="e2") or rows.update(received=5))
+    _clock(monkeypatch, lambda: existing.update(id="e2", processing=False))
 
     with pytest.raises(PublishError, match="removed it"):
         publish(BODY, token="t", url="http://dash")
+
+
+@pytest.mark.parametrize(
+    "datasets, differ",
+    [(_stored(["mesh-peers"]), "received"), (_stored(start="2026-09-16T11:10:00"), "mesh-peers")],
+)
+def test_a_create_that_times_out_is_not_taken_for_another_experiment_of_its_title(
+    monkeypatch, datasets, differ
+):
+    existing = {"id": "e1", "title": "run", "datasets": datasets}
+    deleted = _dashboard(monkeypatch, requests.ReadTimeout(), existing, {"mesh-peers": 3})
+
+    with pytest.raises(PublishError, match=f"not this publish.*{differ}"):
+        publish(BODY, token="t", url="http://dash")
+    assert deleted == []
 
 
 def test_node_metrics_are_the_node_jobs_own_series_on_every_statefulset(monkeypatch):
