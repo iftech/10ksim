@@ -23,6 +23,50 @@ uv sync
 ```
 Required python version will be installed if not present in the system, alongside with the necessary requirements.
 
+## Reserve Vaclab during a manual experiment
+
+Before deploying a long run from any repository, check for ongoing runs and
+create a reservation from the 10ksim checkout using your Vaclab kubeconfig.
+
+```sh
+uv run python reservations.py list
+uv run python reservations.py create --name alberto-status --duration 26h
+```
+
+Choose a unique name and include setup and cleanup time. Durations use minutes
+(`30m`), hours (`26h`) or days (`2d`). Release your reservation when finished.
+
+```sh
+uv run python reservations.py delete --name alberto-status
+```
+
+Reservations can overlap. Expired Leases are ignored and their names can be
+reused. If you need longer, create a second reservation before the first expires.
+Pass `--config PATH` before the subcommand to select a specific kubeconfig.
+
+The Run nodes workflow passes `--respect-reservations` to `deployment.py` for
+every dispatch, including manual dispatches in GitHub. An active reservation
+ends the job successfully with a skip summary. If the check fails, the job
+fails before deployment. Direct CLI runs remain unrestricted by default.
+This check runs once. It cannot stop a run that already passed the check.
+
+### One-time cluster setup
+
+Apply the manifest before enabling the workflow flag.
+
+```sh
+kubectl apply -f deployment-utilities/kubernetes-utilities/reservations.yaml
+kubectl auth can-i list leases.coordination.k8s.io -n vaclab-experiments \
+  --as=system:serviceaccount:libp2p-team:github-experiment-runner
+```
+
+The workflow kubeconfig must use the bound service account or another identity
+with list access. The manifest leaves the reservation-manager Role unbound.
+Administrators can grant trusted users that Role in `vaclab-experiments` if
+needed. It permits managing all Leases in that namespace, including other
+users' reservations. Only Leases labeled `vaclab.io/experiment-reservation=true`
+are considered by the checker.
+
 ## Repository Structure
 
 ```
