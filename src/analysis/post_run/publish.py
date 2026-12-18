@@ -12,6 +12,7 @@ from typing import Dict, List, Optional, Tuple
 import requests
 
 from src.analysis.metrics.config import MetricToScrape, ScrapeConfig
+from src.analysis.plotting.latency_plotter import latency_percentiles
 from src.analysis.post_run.metrics import run_scrape_config
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,7 @@ LOG_FIELDS = {
     },
 }
 SUMMARY = Path("analysis_data/summary")
+CROSS_CHECK = Path("analysis_data/delivery_cross_check.json")
 NODE_BANDS = [
     (
         "mesh-size",
@@ -417,11 +419,28 @@ def experiment_body(
     }
 
 
+def run_summary(exp: dict, run: Path) -> dict:
+    """Delivery and latency as the run's own analysis reports them."""
+    summary = {}
+    cross = run / CROSS_CHECK
+    if cross.exists():
+        params = exp.get("params", {})
+        expected = params.get("num_messages", 0) * params.get("num_relay_nodes", 0)
+        summary["delivery"] = {"expected": expected} | json.loads(cross.read_text())
+    latency = latency_percentiles(run)
+    if latency:
+        summary["latency_ms"] = latency
+    return summary
+
+
 def run_body(exp: dict, run: Path) -> dict:
     """Everything published for one run folder."""
     config = run_scrape_config(exp, name=run.name)
     datasets, unchanged = run_datasets(exp, node_metrics(exp, config.url), config.url)
-    metadata = run_files(run) | {UNCHANGED: {"rule": UNCHANGED_RULE, "metrics": unchanged}}
+    metadata = run_files(run) | {
+        UNCHANGED: {"rule": UNCHANGED_RULE, "metrics": unchanged},
+        "summary": run_summary(exp, run),
+    }
     extra = datasets + log_datasets(exp)
     panels = run_panels(exp, [dataset["name"] for dataset in extra])
     return experiment_body(exp, config, run.name, scrape_label(run), extra, metadata, panels)
