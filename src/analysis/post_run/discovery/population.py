@@ -10,10 +10,12 @@ from pathlib import Path
 import numpy as np
 
 from src.analysis.plotting.discovery.population import plot_curves, plot_heatmap
+from src.analysis.plotting.discovery.resources import plot_resources
 from src.deployments.waku.discovery.client import stable_inventory
 from src.deployments.waku.discovery.config import BACKENDS
 
 from . import save_csv
+from .population_resources import PopulationResources
 
 METRICS = ("discovered", "known", "connected", "discovered_backend", "known_backend")
 
@@ -235,16 +237,22 @@ def _analyze_backend(root, backend, arm, cfg, grid, counts):
     stable = stable_inventory(arm.get("bootstrap_final")) == stable_inventory(arm["bootstrap"])
     samples = _read_samples(root / "samples" / f"{backend}.jsonl", arm["pods"])
     nodes, aligned = [], {}
-    for pod in arm["pods"]:
-        node, curve, aligned[pod] = _observer(
-            root, backend, pod, samples.pop(pod), identities, complete and stable, cfg, grid
-        )
-        nodes.append(node)
-        counts.writerows(
-            {"backend": backend, "pod": pod, "valid_observer": node["valid"], **point}
-            for point in curve
-        )
+    resources = PopulationResources(cfg.duration_seconds, cfg.poll_interval_seconds)
+    with (root / "analysis_data" / f"{backend}_peer_diagnostics.jsonl").open("w") as diagnostics:
+        for pod in arm["pods"]:
+            rows = samples.pop(pod)
+            node, curve, aligned[pod] = _observer(
+                root, backend, pod, rows, identities, complete and stable, cfg, grid
+            )
+            nodes.append(node)
+            if node["valid"]:
+                resources.add(rows, diagnostics)
+            counts.writerows(
+                {"backend": backend, "pod": pod, "valid_observer": node["valid"], **point}
+                for point in curve
+            )
     summary = _backend_summary(nodes, cfg.num_nodes, len(identities), complete, stable)
+    summary["resources"] = resources.summary()
     plot_heatmap(backend, arm["pods"], aligned, grid, cfg.num_nodes - 1, root / "analysis_data")
     return summary, nodes, list(_aggregate(backend, aligned, grid))
 
@@ -307,6 +315,7 @@ def run_population_analysis(experiment):
             aggregate_rows.extend(rows)
     save_csv(out / "population_nodes.csv", all_nodes)
     save_csv(out / "population_curves.csv", aggregate_rows)
+    plot_resources(backends, out)
     plot_curves(aggregate_rows, out, denominator)
     summary = _summary(truth, cfg, backends)
     (out / "population_summary.json").write_text(json.dumps(summary, indent=2) + "\n")

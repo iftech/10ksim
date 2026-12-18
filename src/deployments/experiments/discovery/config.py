@@ -44,6 +44,8 @@ class ExpConfig(NodeConfig):
     stop_when_found: bool = True
     capture_debug_logs: bool = False
     poll_interval_seconds: PositiveFloat = 1
+    metrics_url: str = "https://metrics.lab.vac.dev/select/0/prometheus/api/v1/"
+    metrics_step_seconds: PositiveInt = 15
     useful_peers: PositiveInt = 6
 
     @model_validator(mode="after")

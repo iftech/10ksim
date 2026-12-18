@@ -8,7 +8,9 @@ from datetime import datetime, timedelta
 from kubernetes.client import ApiException
 from urllib3.exceptions import HTTPError
 
+from src.analysis.metrics.discovery import snapshot
 from src.deployments.core.k8s_cleanup import get_cleanup
+from src.deployments.waku.builders.discovery import METRICS_PORT
 from src.deployments.waku.builders.targeted import NETWORK, participant
 from src.deployments.waku.discovery.client import peer_id, stable_inventory
 from src.deployments.waku.discovery.network import write_json
@@ -25,6 +27,7 @@ async def run_searcher(exp, client, record, previous_probe_ids):
     try:
         start = await start_searcher(exp, client, nodes, folder, record, previous_probe_ids)
         await poll_searcher(exp.config, client, pod, start, folder, record)
+        await capture_resources(client, pod, start, record)
         await verify_searcher(client, record)
         record["status"] = "completed"
     except asyncio.CancelledError:
@@ -101,6 +104,17 @@ async def start_searcher(exp, client, nodes, folder, record, previous_probe_ids)
     previous_probe_ids.add(initial_probe["peer_id"])
     exp.log_event({"event": "discovery_started", **record})
     return start
+
+
+async def capture_resources(client, pod, start, record):
+    # One final read, outside the timed search, even for sub-scrape trials.
+    try:
+        metrics = await asyncio.wait_for(client.get(pod, "/metrics", port=METRICS_PORT), 3)
+        record["process_snapshot"] = snapshot(metrics)
+        record["snapshot_seconds"] = (utcnow() - start).total_seconds()
+    except Exception as error:
+        record["snapshot_error"] = str(error) or type(error).__name__
+        logger.warning("Missing metrics snapshot for %s: %s", pod, error)
 
 
 async def verify_searcher(client, record):
