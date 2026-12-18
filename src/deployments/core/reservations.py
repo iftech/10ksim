@@ -1,9 +1,17 @@
-"""Fixed-duration Vaclab reservations shared across experiment namespaces."""
+"""Vaclab reservations shared across experiment namespaces."""
 
+import logging
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from threading import Event, Thread
+from uuid import uuid4
 
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
+
+logger = logging.getLogger(__name__)
+RENEW_SECONDS = 60
+LEASE_SECONDS = 300
 
 NAMESPACE = "vaclab-experiments"
 LABEL = "vaclab.io/experiment-reservation"
@@ -62,9 +70,12 @@ def read_reservation(api, name):
 
 
 def release(api, name):
-    lease = read_reservation(api, name)
+    _delete_version(api, read_reservation(api, name))
+
+
+def _delete_version(api, lease):
     api.delete_namespaced_lease(
-        name,
+        lease.metadata.name,
         NAMESPACE,
         body=client.V1DeleteOptions(
             preconditions=client.V1Preconditions(
@@ -73,3 +84,45 @@ def release(api, name):
         ),
         _request_timeout=TIMEOUT,
     )
+
+
+@contextmanager
+def experiment_reservation(api, experiment):
+    """Keep a unique reservation alive even during synchronous experiment steps."""
+    name = f"10ksim-{experiment.replace('_', '-')[:40]}-{uuid4().hex[:12]}"
+    lease = reserve(api, name, LEASE_SECONDS)
+    logger.info("Reserved Vaclab for %s", name)
+    stop = Event()
+
+    def owned_lease():
+        current = read_reservation(api, name)
+        if current.metadata.uid != lease.metadata.uid or current.spec.holder_identity != name:
+            raise ValueError(f"Reservation {name} has changed owners")
+        return current
+
+    def heartbeat():
+        while not stop.wait(RENEW_SECONDS):
+            try:
+                # Read the latest version in case the previous write timed out after succeeding.
+                current = owned_lease()
+                current.spec.renew_time = datetime.now(timezone.utc)
+                current.spec.lease_duration_seconds = LEASE_SECONDS
+                api.replace_namespaced_lease(name, NAMESPACE, current, _request_timeout=TIMEOUT)
+            except Exception:
+                logger.exception(
+                    "Could not renew %s. Automation may resume if the Lease expires.", name
+                )
+
+    worker = Thread(target=heartbeat, name="vaclab-reservation", daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
+        try:
+            _delete_version(api, owned_lease())
+            logger.info("Released %s", name)
+        except Exception:
+            # Keep the original experiment outcome, including cancellation.
+            logger.exception("Could not release %s. Its last renewal will expire.", name)

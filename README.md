@@ -25,8 +25,22 @@ Required python version will be installed if not present in the system, alongsid
 
 ## Reserve Vaclab during a manual experiment
 
-Before deploying a long run from any repository, check for ongoing runs and
-create a reservation from the 10ksim checkout using your Vaclab kubeconfig.
+For 10ksim, put `--reserve` before the experiment name or use a values file.
+
+```sh
+uv run python deployment.py --reserve --values config.yaml
+```
+
+Each run creates a unique five-minute Lease and renews it every minute until
+the experiment returns. A failed initial reservation prevents deployment.
+Completion, errors, Ctrl+C and graceful termination trigger release. After a
+crash or failed release, the reservation expires five minutes after the last
+successful renewal. Renewal failures are logged and retried while the experiment
+continues. A long API outage can leave the run unprotected. Dry runs create no
+Lease. Manual runs can overlap, including runs with their own reservations.
+
+For experiments launched outside 10ksim, such as status-benchmarks, use a
+fixed-duration reservation from the 10ksim checkout with your Vaclab kubeconfig.
 
 ```sh
 uv run python reservations.py list
