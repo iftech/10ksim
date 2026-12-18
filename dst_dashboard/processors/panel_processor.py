@@ -655,7 +655,7 @@ class PanelProcessor(DatasetProcessor):
         if df.empty:
             raise ValueError("No values for the band")
         bands = df.groupby("_t")["_v"].quantile([0.05, 0.5, 0.95]).unstack()
-        ms = (bands.index.astype("int64") // 10**6).tolist()
+        ms = bands.index.as_unit("ms").astype("int64").tolist()
         low, median, high = (bands[q].tolist() for q in (0.05, 0.5, 0.95))
         sig = lambda v: float(f"{v:.4g}")
         line = {"type": "line", "symbol": "none", "lineStyle": {"opacity": 0}}
