@@ -76,6 +76,12 @@ def test_release_only_managed_version():
     assert api.delete_namespaced_lease.call_count == 1
 
 
+def deployment_args(*flags):
+    parser = argparse.ArgumentParser()
+    deployment.add_top_level_args(parser)
+    return parser.parse_args(flags)
+
+
 @pytest.fixture
 def runner(monkeypatch, tmp_path):
     api = Mock()
@@ -90,14 +96,10 @@ def runner(monkeypatch, tmp_path):
         "experiment_registry",
         {"demo": Mock(cls=factory, metadata={"module_path": "demo"})},
     )
-    args = argparse.Namespace(
-        namespace="libp2p-team",
-        out_folder=tmp_path,
-        skip_check=False,
-        dry_run=False,
-        respect_reservations=True,
-        reserve=False,
-    )
+    args = deployment_args("--respect-reservations", "--out-folder", str(tmp_path))
+    args.namespace = "libp2p-team"
+    args.skip_check = False
+    args.dry_run = False
     return args, api, factory
 
 
@@ -109,14 +111,16 @@ async def test_active_skips_and_reports(runner):
     assert "alice" in (args.out_folder / "summary.md").read_text()
 
 
-@pytest.mark.parametrize("manual", [True, False])
-async def test_manual_bypasses_and_expired_allows(runner, manual):
+@pytest.mark.parametrize("flag", ["--no-reserve", "--respect-reservations"])
+async def test_opt_out_bypasses_and_expired_allows(runner, flag):
     args, api, factory = runner
-    args.respect_reservations = not manual
-    api.list_namespaced_lease.return_value.items = [lease(age=0 if manual else 61)]
+    args.reservation_mode = deployment_args(flag).reservation_mode
+    check = flag == "--respect-reservations"
+    api.list_namespaced_lease.return_value.items = [lease(age=61 if check else 0)]
     await deployment.run_experiment("demo", args, None, None)
-    assert api.list_namespaced_lease.call_count == int(not manual)
-    assert "respect_reservations" not in factory.call_args.kwargs["config"]
+    assert api.list_namespaced_lease.call_count == int(check)
+    api.create_namespaced_lease.assert_not_called()
+    assert "reservation_mode" not in factory.call_args.kwargs["config"]
     factory.return_value.run.assert_awaited_once()
 
 
@@ -137,8 +141,7 @@ async def test_unverifiable_blocks_deployment(runner, malformed):
 @pytest.fixture
 def reserved_runner(runner):
     args, api, factory = runner
-    args.respect_reservations = False
-    args.reserve = True
+    args.reservation_mode = deployment_args().reservation_mode
 
     def create(namespace, body, **kwargs):
         assert namespace == NAMESPACE
@@ -167,7 +170,7 @@ async def test_reserve_covers_run_and_releases(reserved_runner, error):
             await deployment.run_experiment("demo", args, None, None)
     else:
         await deployment.run_experiment("demo", args, None, None)
-    assert "reserve" not in factory.call_args.kwargs["config"]
+    assert "reservation_mode" not in factory.call_args.kwargs["config"]
     api.list_namespaced_lease.assert_not_called()
     created = api.create_namespaced_lease.call_args.args[1]
     assert created.spec.lease_duration_seconds == 300
@@ -224,8 +227,22 @@ def test_replaced_reservation_is_left_alone(reserved_runner):
     api.delete_namespaced_lease.assert_not_called()
 
 
-def test_reservation_modes_are_exclusive():
-    parser = argparse.ArgumentParser()
-    deployment.add_top_level_args(parser)
+def test_reserve_is_default():
+    assert (
+        deployment_args().reservation_mode
+        == deployment_args("--reserve").reservation_mode
+        == "reserve"
+    )
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--reserve", "--respect-reservations"),
+        ("--no-reserve", "--respect-reservations"),
+        ("--reserve", "--no-reserve"),
+    ],
+)
+def test_reservation_modes_are_exclusive(flags):
     with pytest.raises(SystemExit):
-        parser.parse_args(["--reserve", "--respect-reservations"])
+        deployment_args(*flags)

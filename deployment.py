@@ -33,7 +33,7 @@ async def run_experiment(
     set_config_file(kube_config)
     api_client = ApiClient()
 
-    if args.respect_reservations:
+    if args.reservation_mode == "check":
         try:
             reservations = active_reservations(CoordinationV1Api(api_client))
         except Exception as error:
@@ -61,7 +61,7 @@ async def run_experiment(
     cli_args = {
         key: value
         for key, value in vars(args).items()
-        if value is not ARG_NOT_SET and key not in {"respect_reservations", "reserve"}
+        if value is not ARG_NOT_SET and key != "reservation_mode"
     }
     info = experiment_registry[name]
     experiment = info.cls(
@@ -75,7 +75,7 @@ async def run_experiment(
     logger.info(f"Running experiment. name `{info.name}` file: `{info.metadata['module_path']}`")
     reservation = (
         experiment_reservation(CoordinationV1Api(api_client), name)
-        if args.reserve and not args.dry_run
+        if args.reservation_mode == "reserve" and not args.dry_run
         else nullcontext()
     )
     with reservation:
@@ -86,13 +86,25 @@ def add_top_level_args(parser: argparse.ArgumentParser):
     reservations = parser.add_mutually_exclusive_group()
     reservations.add_argument(
         "--reserve",
-        action="store_true",
-        help="Maintain a Vaclab reservation while this experiment runs (ignored for dry runs).",
+        dest="reservation_mode",
+        action="store_const",
+        const="reserve",
+        default="reserve",
+        help="Reserve Vaclab for the duration of the experiment (default except for dry runs).",
+    )
+    reservations.add_argument(
+        "--no-reserve",
+        dest="reservation_mode",
+        action="store_const",
+        const="off",
+        help="Run without creating or checking Vaclab reservations.",
     )
     reservations.add_argument(
         "--respect-reservations",
-        action="store_true",
-        help="Skip deployment when Vaclab has active reservations. Fail if the check fails.",
+        dest="reservation_mode",
+        action="store_const",
+        const="check",
+        help="Only check reservations. Skip if Vaclab is reserved and fail if the check fails.",
     )
     parser.add_argument(
         "--values",
@@ -154,7 +166,9 @@ async def main():
     init_logger(logging.getLogger(), verbosity)
 
     # Let graceful termination unwind the reservation just like Ctrl+C.
-    handle_term = args.reserve and not args.dry_run and sys.platform != "win32"
+    handle_term = (
+        args.reservation_mode == "reserve" and not args.dry_run and sys.platform != "win32"
+    )
     if handle_term:
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)

@@ -25,13 +25,17 @@ Required python version will be installed if not present in the system, alongsid
 
 ## Reserve Vaclab during a manual experiment
 
-For 10ksim, put `--reserve` before the experiment name or use a values file.
+By default, `deployment.py` reserves Vaclab for the duration of a manual run.
+Your kubeconfig needs permission to manage Leases in `vaclab-experiments`.
+To run without creating or checking reservations, pass `--no-reserve` before
+the experiment name or use it with a values file.
 
 ```sh
-uv run python deployment.py --reserve --values config.yaml
+uv run python deployment.py --values config.yaml
+uv run python deployment.py --no-reserve --values config.yaml
 ```
 
-Each run creates a unique five-minute Lease and renews it every minute until
+Each reserved run creates a unique five-minute Lease and renews it every minute until
 the experiment returns. A failed initial reservation prevents deployment.
 Completion, errors, Ctrl+C and graceful termination trigger release. After a
 crash or failed release, the reservation expires five minutes after the last
@@ -59,14 +63,14 @@ reused. If you need longer, create a second reservation before the first expires
 Pass `--config PATH` before the subcommand to select a specific kubeconfig.
 
 The Run nodes workflow passes `--respect-reservations` to `deployment.py` for
-every dispatch, including manual dispatches in GitHub. An active reservation
-ends the job successfully with a skip summary. If the check fails, the job
-fails before deployment. Direct CLI runs remain unrestricted by default.
-This check runs once. It cannot stop a run that already passed the check.
+every dispatch, including manual dispatches in GitHub. This mode checks once
+before deployment and creates no reservation. An active reservation ends the
+job successfully with a skip summary. If the check fails, the job fails before
+deployment. A new reservation cannot stop a run that already passed the check.
 
 ### One-time cluster setup
 
-Apply the manifest before enabling the workflow flag.
+Apply the manifest before running experiments with reservations enabled.
 
 ```sh
 kubectl apply -f deployment-utilities/kubernetes-utilities/reservations.yaml
