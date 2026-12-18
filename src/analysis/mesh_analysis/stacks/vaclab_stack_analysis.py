@@ -30,7 +30,7 @@ class VaclabStackAnalysis(StackAnalysis):
     def get_all_node_dataframes(
         self, stateful_sets: List[str], nodes_per_stateful_set: List[NonNegativeInt], n_jobs: int
     ) -> List[Dict[str, List[pd.DataFrame]]]:
-        dfs = []
+        dfs, failed = [], []
 
         for stateful_set_name, num_nodes_in_stateful_set in zip(
             stateful_sets, nodes_per_stateful_set
@@ -58,9 +58,12 @@ class VaclabStackAnalysis(StackAnalysis):
                             )
 
                     except Exception as e:
-                        logger.error(f"Error retrieving logs for node {futures[future]}: {e}")
+                        failed.append(f"{stateful_set_name}-{futures[future]}")
+                        logger.error(f"Error retrieving logs for node {failed[-1]}: {e}")
                         logger.error(traceback.format_exc())
 
+        if failed:
+            raise RuntimeError(f"No logs for {len(failed)} nodes: {', '.join(sorted(failed))}")
         return dfs
 
     def _extract_dataframe_single_node(

@@ -430,10 +430,8 @@ def run_logos_messaging_analysis(experiment: "LogosMessagingExperiment") -> dict
             for index in range(count)
         ],
         sends=load_sends(Path(experiment.events_log_path)),
-        send_lines=_safe("Send line query", lambda: query_send_lines(experiment), []),
-        received_lines=_safe(
-            "`Message received` query", lambda: query_received_lines(experiment), []
-        ),
+        send_lines=query_send_lines(experiment),
+        received_lines=query_received_lines(experiment),
         settings=_safe("Settings query", lambda: query_settings(experiment), []),
         counter_total=_safe("Counter query", lambda: query_counter_total(experiment), None),
         relay_receipts=read_relay_receipts(csv_path) if csv_path else None,
