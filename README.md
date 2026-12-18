@@ -1,135 +1,124 @@
-# Experiment Deployment & Analysis Toolkit
+# 10ksim
 
-## Overview
-This repository contains internal tools for running, managing, and analyzing experiments on distributed systems.
-It is currently used to:
-- Launch experiments on Kubernetes clusters
-- Collect metrics and logs from previously run experiments
-- Analyze experiment metrics (e.g., bandwidth analysis, message reliability, message latency, etc.)
+DST tooling to run experiments on a Kubernetes cluster and analyse them afterwards.
 
-These tools were originally designed to test scalability for nim-libp2p and Waku, but adaptable for a wide variety of experiments.
+One command deploys the nodes, drives the test, cleans the namespace up and then runs the
+analysis for that run: message delivery and latency from the node logs, resource and mesh
+metrics from VictoriaMetrics, and the standard plots.
 
-Note: This is a work in progress. Tooling and folder structure may change in the future.
+It started as the scalability tests for nim-libp2p and Waku and now also covers the Logos
+nodes and runs inside the Shadow simulator.
 
----
+## Setup
 
-## Dependencies
+- [uv](https://docs.astral.sh/uv/#installation), then `uv sync`. It installs the right Python
+  and the dependencies.
+- `kubectl` in `$PATH`. Deployments are applied through it.
+- A kubeconfig for the cluster. `~/.kube/config` is used unless `--config` says otherwise.
 
-### uv
+## Running an experiment
 
-Install [uv](https://docs.astral.sh/uv/#installation) and just run:
 ```shell
-uv sync
-```
-Required python version will be installed if not present in the system, alongside with the necessary requirements.
-
-## Repository Structure
-
-```
-analysis/
-  ├── scrape.py               # Scrape tool
-  ├── example_log_analysis.py # Analysis tool
-  ├── scrape.yaml             # Scrape config
-deployment/
-  ├── docker_utilities/       # Dockerfiles & resources to build experiment containers
-  ├── kubernetes-utilities/   # Services required on Kubernetes for certain experiments
-  ├── experiment_scripts/     # Legacy bash scripts for deployments
-experiments/
-  ├── deployment.py           # Experiment deployment script (generates & deploys)
-  ├── README.md               # Usage guide for deployment script
+uv run python deployment.py --config ~/lab.yaml nimlibp2p --namespace <namespace> --dry-run
 ```
 
----
+`--dry-run` builds every manifest and has the cluster validate it without deploying anything.
+Drop it for a real run.
 
-### `./experiments/`
-Python scripts and Kubernetes templates for generating deployments and running experiments.
+Parameters come from the experiment's flags, from a values file, or both:
 
-`deployment.py`:
-- Generates Kubernetes manifests for experiments
-- Deploys them to the cluster
-- Automatically cleans up resources on completion or abort
+```shell
+uv run python deployment.py --values my-run.yaml --namespace <namespace>
+```
 
-See `./experiments/README.md` for usage instructions.
+```yaml
+# my-run.yaml
+experiment: nimlibp2p
+num_relay_nodes: 100
+num_messages: 300
+muxer: quic
+```
 
----
+`uv run python deployment.py --help` lists the experiments and
+`uv run python deployment.py <experiment> --help` lists one experiment's parameters.
 
-### `./analysis/`
-Tools for scraping metrics and analyzing results.
+A run takes as long as the test does, so keep the machine awake (`caffeinate -s` on a Mac).
 
-#### Scraping
-`scrape.py`:
-- Queries metric sources and creates plots.
-- Metrics to scrape and plots to generate are defined in `scrape.yaml`
+See [src/deployments/README.md](src/deployments/README.md) for the CLI, the run folder,
+sweeps and how to write an experiment.
 
-#### Analysis
-`log_analysis.py`
-- Processes scraped data
-- Further analyses (eg. check that messages appear in store nodes)
-- Generates plots (eg. message time distribution plots)
+## After the run
 
----
+Everything a run produces goes in its run folder: the manifests, `events.log`,
+`metadata.json`, and whatever its analysis wrote (`analysis_data/`, `metrics/`, `plots/`).
 
-## Typical Workflow
+The analysis runs by itself at the end of the run. To run it again later, or to publish a
+run to the DST dashboard:
 
-1. Run an experiment
-   ```
-   cd experiments
-   python ./deployment.py --config ~/sapphire.yaml waku-regression-nodes --workdir ./workdir
-   ```
+```shell
+uv run python -m src.analysis.rerun_post_run <run folder>
+uv run python -m src.analysis.publish_run <run folder>
+```
 
-2. Scrape data from the finished experiment
-   ```
-   cd analysis
-   python3 scrape.py
-   ```
+See [src/analysis/README.md](src/analysis/README.md).
 
-3. Analyze results
-   ```
-   python3 log_analysis.py
-   ```
+## Experiments
 
----
+| Name | What it runs |
+|---|---|
+| `nimlibp2p` | GossipSub regression run: nodes plus a publisher, delivery and latency from the logs |
+| `nimlibp2p-degraded` | The regression run over a slow, jittery, lossy link |
+| `nimlibp2p-churn` | The regression run where a share of the nodes drop out and rejoin |
+| `nimlibp2p-partition` | The network forms as two halves that meet later |
+| `nimlibp2p-partition-cut` | One formed network is cut in two and healed |
+| `multi_nimlibp2p`, `multi_nimlibp2p_kad` | Sweeps of `nimlibp2p` over versions, muxers and sizes |
+| `shadow-gossipsub` | The GossipSub run inside the Shadow simulator, in one pod |
+| `multi-shadow-gossipsub` | Sweep of `shadow-gossipsub` over sizes and muxers |
+| `kad-dht` | Kademlia DHT |
+| `service-discovery` | libp2p service discovery with advertisers and discoverers |
+| `connmanager`, `connmanager-*-scale` | Connection manager scenarios and their scale sweeps |
+| `gossipsub-priority-queues` | GossipSub priority queues with slow peers |
+| `waku` | Waku relay nodes with a publisher |
+| `multi-waku` | Sweep of `waku` |
+| `logos-messaging` | Relay nodes on the Messaging API, optional Store and Edge nodes |
+| `full-logos-delivery` | Relay, filter, lightpush and store nodes in one network |
+| `logos-storage` | Private storage network with a file transfer check, optionally over Mix |
+| `core` | Logos Core delivery nodes |
+| `run-nodes` | Groups of nodes from given images; reports which exited non-zero |
+| `multi` | Base for the sweeps: runs another experiment once per parameter set |
+
+## Repository layout
+
+```
+deployment.py              # entry point: picks the experiment and runs it
+src/
+  deployments/             # experiments and what they deploy
+    experiments/           # the experiments (one class each, found by the registry)
+    core/                  # Kubernetes builders, deploy, rollout, cleanup, event bridges
+    libp2p/ waku/ logos_core/ logos_storage/ shadow/   # per-project builders and helpers
+    pod_api_requester/     # the in-cluster pod that publishes messages to nodes
+  analysis/                # everything after the run
+    post_run/              # the analysis each experiment runs when it finishes
+    mesh_analysis/         # log analysis: readers, tracers, analyzers
+    metrics/               # VictoriaMetrics scrape
+    plotting/              # plots from scraped metrics
+dst_dashboard/             # DST dashboard (API and frontend), deployed separately
+deployment-utilities/      # Dockerfiles for helper images, the kaniko build script
+scrape.py                  # template: scrape and plot several runs together
+log_multi_analysis.py      # template: log analysis over several run folders
+```
+
+`.github/workflows/run-nodes.yml` runs an experiment from a values file kept in another
+repository (manual trigger).
 
 ## Contributing
 
-### CI
-
-Every pull request targeting `master` is checked automatically by GitHub Actions:
-- **Lint** — unused imports (autoflake), import order (isort), formatting (black)
-- **Tests** — all unit tests under `src/`
-
-PRs with failing checks should be fixed before merging.
-
-### Local setup (one-time)
-
-Install the pre-push git hook so formatting issues are caught before they reach GitHub:
+CI runs on every pull request to `master`: unused imports (autoflake), import order (isort),
+formatting (black) and the tests.
 
 ```shell
-make install-hooks
-```
-
-### Before committing
-
-Run the auto-formatter — it fixes unused imports, import order, and code style in one shot:
-
-```shell
-make format
-```
-
-To check without modifying files (same checks CI runs):
-
-```shell
-make check
-```
-
-### Running tests locally
-
-```shell
+make install-hooks   # once: pre-push hook that runs the format check
+make format          # fix imports and formatting
+make check           # the same checks CI runs, without changing files
 uv run pytest
-```
-
-To include a coverage report:
-
-```shell
-uv run pytest --cov=src --cov-report=term-missing
 ```

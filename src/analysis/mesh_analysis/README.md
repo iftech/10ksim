@@ -1,49 +1,56 @@
-# Structure (WIP)
+# Mesh analysis
 
-![Module Architecture](images/diagram.png "Overview of the Mesh Analysis Module")
+![Module Architecture](images/Diagram.png "Overview of the Mesh Analysis Module")
 
-This module is in charge of analyzing the logs of the nodes.
-The idea is that we have several layers of abstraction, maintaining the structure extensible and modular. We will decide:
-1. What Stack we are using (Vaclab, Infra, ...).
-2. What kind of analysis we use (Waku, Nimlibp2p, Momos, ...).
-3. How we retrieve the log lines (VictoriaLogs, Kibana, ...).
-4. Which kind of log lines are we interested in.
+This module analyses the node logs of a run. It is split in layers so each can be swapped:
 
-## Necessary information
+- **Readers** fetch the log lines: `VictoriaReader` from VictoriaLogs, `FileReader` from a
+  folder of log files.
+- **Tracers** (`readers/tracers/`) hold the patterns for the log lines of one project and
+  turn the matches into dataframes.
+- **Stacks** know how a deployment is laid out. `VaclabStackAnalysis` reads the pods of
+  StatefulSets in the lab, in parallel.
+- **Analyzers** are built from checks and decide what is computed: `Nimlibp2pAnalyzer`,
+  `WakuAnalyzer`, `ConnManagerAnalyzer` and others.
 
-In order to use this, we need information beforehand.
-In the case of Waku, what stack is being used is selected in the variable `type`. This will be dispatched in 
-WakuAnalyzer automatically. The stack arguments will be sent as kwargs to the inner classes. This should be handled
-automatically. For example, as we are using victoria in this example, we know we need the start and end time in a 
-specific format, and the extra fields we can get. Also, as we are using Vaclab, so we know we are using stateful sets, 
-and we know how many nodes there are per statefulset. 
+## Usage
+
+An analyzer gets a `DataPuller`, which is given the stack of the run: where to read, which
+time window, which StatefulSets. In a post-run analysis the stack comes from the run's
+`metadata.json`.
+
+```python
+stack = {
+    "type": "vaclab",
+    "reader": "victoria",
+    "url": "https://vlselect.lab.vac.dev/select/logsql/query",
+    "start_time": "2025-05-26T13:10:00",
+    "end_time": "2025-05-26T13:15:00",
+    "namespace": "zerotesting",
+    "container_name": "pod-0",
+    "stateful_sets": ["pod"],
+    "nodes_per_statefulset": [50],
+    "extra_fields": ["kubernetes.pod_name", "kubernetes.pod_node_name"],
+}
+
+results = (
+    Nimlibp2pAnalyzer(dump_analysis_dir="analysis_data")
+    .with_data_puller(DataPuller().with_kwargs(stack))
+    .with_ss_check(stack["stateful_sets"], stack["nodes_per_statefulset"])
+    .with_reliability_check(
+        stateful_sets=["pod"],
+        nodes_per_ss=[50],
+        expected_num_peers=50,
+        expected_num_messages=600,
+    )
+    .run()
+)
 ```
-if __name__ == '__main__':
-    stack = {'type': 'vaclab',
-             'url': 'https://vmselect.riff.cc/select/logsql/query',
-             'start_time': '2025-05-26T13:10:00',
-             'end_time': '2025-05-26T13:15:00',
-             'reader': 'victoria',
-             'stateful_sets': ['nodes-0'],
-             'nodes_per_statefulset': [50],
-             'container_name': 'waku',
-             'extra_fields': ['kubernetes.pod_name', 'kubernetes.pod_node_name']
-             }
-    log_analyzer = WakuAnalyzer(dump_analysis_dir='local_data/simulations_data/refactor/',
-                                # local_folder_to_analyze='local_data/simulations_data/waku_simu3/log/',
-                                **stack)
 
-    log_analyzer.analyze_reliability(n_jobs=4)
-    log_analyzer.check_store_messages()
-    log_analyzer.check_filter_messages()
-```
+`run()` returns one `AnalysisResult` per check, with a `status` (`passed`, `failed`,
+`skipped` or `error`) and the check's details in `intermediates`.
 
-## Expand
+To read log files from disk instead, use `DataPuller().with_local(<folder>)`.
 
-If you plan to add any functionality to this, in order to maintain the code decoupled, the responsibilities are:
-- `Stacks`: This module allows us to do high level operations. Obtain the data we want as csv files, retrieve logs 
-and so on. How the data is obtained, must be implemented in the subclasses.
-  - `VaclabStack`: Lab currently used by the DST team. It uses `VictoriaLogs`.
-- `Readers`: This module is in charge of how the data is retrieved by the Stack.
-- `Analyzers`: Module to decide how the analysis of the data needs to be performed. It obviously depends on the project.
-
+How the analyzers are run after an experiment is in
+[POST_RUN_ANALYSIS.md](../POST_RUN_ANALYSIS.md).

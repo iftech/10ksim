@@ -1,7 +1,7 @@
 [project]
 name = "10ksim"
 version = "0.1.0"
-description = "Add your description here"
+description = "DST tooling to run experiments on Kubernetes and analyse them"
 requires-python = ">=3.11"
 dependencies = [
     "kubernetes>=33.1.0",
