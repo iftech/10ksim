@@ -280,6 +280,10 @@ def test_summary_is_the_runs_own_delivery_check_and_latency(tmp_path):
     assert run_summary(exp, tmp_path) == {}
 
     (tmp_path / "analysis_data/summary").mkdir(parents=True)
+    # Logos Messaging's delivery summary has no delay column.
+    (tmp_path / "analysis_data/summary/received.csv").write_text("msg_hash,timestamp\nh,t\n")
+    assert run_summary(exp, tmp_path) == {}
+
     (tmp_path / "analysis_data/summary/received.csv").write_text(
         "delayMs\n" + "\n".join(map(str, range(1, 101)))
     )

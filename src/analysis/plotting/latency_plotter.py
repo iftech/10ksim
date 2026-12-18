@@ -49,6 +49,9 @@ def load_delays(run: Union[str, Path]) -> pd.Series:
     if not csv.exists():
         logger.warning(f"latency: missing {csv}")
         return pd.Series(dtype="float64")
+    if DELAY_COLUMN not in pd.read_csv(csv, nrows=0).columns:
+        logger.info(f"latency: {csv} has no {DELAY_COLUMN} column")
+        return pd.Series(dtype="float64")
     delays = pd.read_csv(csv, usecols=[DELAY_COLUMN])[DELAY_COLUMN]
     return pd.to_numeric(delays, errors="coerce").dropna()
 
