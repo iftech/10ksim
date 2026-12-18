@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Optional
 
 from kubernetes import config
-from kubernetes.client import ApiClient
+from kubernetes.client import ApiClient, CoordinationV1Api
 from ruamel import yaml
 
 # Project Imports
 from src.analysis.utils.log_utils import init_logger
 from src.deployments.core.k8s_kubeconfig import set_config_file
+from src.deployments.core.reservations import active_reservations
 from src.deployments.registry import registry as experiment_registry
 from src.deployments.utils.parser import ARG_NOT_SET, with_experiment_from_values
 
@@ -30,6 +31,22 @@ async def run_experiment(
     set_config_file(kube_config)
     api_client = ApiClient()
 
+    if args.respect_reservations:
+        try:
+            reservations = active_reservations(CoordinationV1Api(api_client))
+        except Exception as error:
+            raise RuntimeError("Cannot verify Vaclab reservations. Deployment stopped.") from error
+        if reservations:
+            summary = "## Experiment skipped because Vaclab is reserved\n\n" + "".join(
+                f"- `{holder}` until {expiry.isoformat()}\n"
+                for holder, expiry in sorted(reservations.items())
+            )
+            logger.info(summary)
+            if args.out_folder:
+                args.out_folder.mkdir(parents=True, exist_ok=True)
+                (args.out_folder / "summary.md").write_text(summary)
+            return
+
     try:
         with open(values_path, "r") as values:
             values_yaml = yaml.safe_load(values.read())  # todo: change to get_YAML().load()...
@@ -39,7 +56,11 @@ async def run_experiment(
     if values_yaml is None:
         values_yaml = {}
 
-    cli_args = {key: value for key, value in vars(args).items() if value is not ARG_NOT_SET}
+    cli_args = {
+        key: value
+        for key, value in vars(args).items()
+        if value is not ARG_NOT_SET and key != "respect_reservations"
+    }
     info = experiment_registry[name]
     experiment = info.cls(
         api_client=api_client,
@@ -54,6 +75,11 @@ async def run_experiment(
 
 
 def add_top_level_args(parser: argparse.ArgumentParser):
+    parser.add_argument(
+        "--respect-reservations",
+        action="store_true",
+        help="Skip deployment when Vaclab has active reservations. Fail if the check fails.",
+    )
     parser.add_argument(
         "--values",
         default=None,
