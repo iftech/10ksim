@@ -53,6 +53,7 @@ class ExperimentProcessor(PanelProcessor):
 
             if data:
                 self.db.store_dataset(experiment_id, dataset_config.name, data)
+                self.db.delete_replays(experiment_id)
                 logger.info(f"Stored {len(data)} rows for dataset '{dataset_config.name}'")
                 return True
             # Left unstored, so the next reprocess fetches it again.

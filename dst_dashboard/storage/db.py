@@ -144,6 +144,14 @@ class DSTDatabase:
         payload = self._download_gridfs_file(self.panel_fs, panel_id)
         return json.loads(payload) if payload is not None else None
 
+    def delete_replays(self, experiment_id: str) -> None:
+        """Drop the cached replays, which are built from the experiment's datasets."""
+        self._delete_gridfs_files_matching(
+            self.panel_fs,
+            "panels",
+            {"metadata.experiment_id": experiment_id, "metadata.name": {"$regex": "^replay-"}},
+        )
+
     def insert_datasource(self, datasource: DataSourceConfig) -> DataSourceConfig:
         """Store datasource configuration."""
         data = datasource.model_dump()
