@@ -205,7 +205,16 @@ class BaseExperiment(ABC, BaseModel, Generic[TCfg]):
 
         async def deploy_batch(items):
             if strategy == "parallel":
-                await asyncio.gather(*(deploy_one(dep) for dep in items))
+                tasks = [asyncio.create_task(deploy_one(dep)) for dep in items]
+                try:
+                    await asyncio.gather(*tasks)
+                except BaseException:
+                    # A failed/cancelled batch must not leave deployments running
+                    # while run() unwinds the resource-cleanup stack.
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
             else:
                 for item in items:
                     await deploy_one(item)

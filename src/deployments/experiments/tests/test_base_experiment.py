@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 from types import ModuleType
@@ -26,6 +27,29 @@ class DeploymentObj:
     def __init__(self, kind, name):
         self.kind = kind
         self.metadata = {"name": name, "namespace": "ns"}
+
+
+async def test_parallel_deployment_failure_drains_siblings_before_cleanup():
+    exp = DummyExperiment.model_construct(api_client=Mock(), config=DummyCfg(), namespace="ns")
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def deploy_one(*, deployment, **kwargs):
+        if deployment.metadata["name"] == "bad":
+            await started.wait()
+            raise RuntimeError("deployment failed")
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            stopped.set()
+
+    exp._deploy = AsyncMock(side_effect=deploy_one)
+    with pytest.raises(RuntimeError, match="deployment failed"):
+        await exp.deploy(
+            [DeploymentObj("StatefulSet", "bad"), DeploymentObj("StatefulSet", "slow")]
+        )
+    assert stopped.is_set()
 
 
 @pytest.mark.asyncio
