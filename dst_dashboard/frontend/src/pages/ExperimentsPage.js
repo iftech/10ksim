@@ -48,7 +48,9 @@ function ExperimentsPage() {
 
     const normalizedQuery = query.trim().toLowerCase();
     const filteredExperiments = normalizedQuery
-        ? categoryFiltered.filter((exp) => exp.title?.toLowerCase().includes(normalizedQuery))
+        ? categoryFiltered.filter((exp) =>
+            [exp.display_title, exp.title].some((title) => title?.toLowerCase().includes(normalizedQuery))
+        )
         : categoryFiltered;
 
     return (

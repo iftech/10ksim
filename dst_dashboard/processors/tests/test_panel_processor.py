@@ -10,7 +10,7 @@ from dst_dashboard.config.data_structures import (
     PanelStyle,
     PanelTransform,
 )
-from dst_dashboard.processors.panel_processor import PanelProcessor, deep_merge
+from dst_dashboard.processors.panel_processor import CDF_POINTS, PanelProcessor, deep_merge
 
 # --------------------------------------------------------------------------- #
 # Helper Functions
@@ -618,3 +618,89 @@ class TestTransformToEcharts:
 
         with pytest.raises(ValueError, match="Unknown panel type"):
             processor._transform_to_echarts([], panel_config)
+
+
+class TestApplyFilter:
+    def test_keeps_rows_matching_every_pattern(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            transform=PanelTransform(filter={"direction": "^in$", "pod": "^pod-"})
+        )
+        data = [
+            {"pod": "pod-1", "direction": "in"},
+            {"pod": "pod-1", "direction": "out"},
+            {"pod": "bootstrap-0", "direction": "in"},
+            {"pod": "pod-2"},
+        ]
+
+        assert processor._apply_filter(data, panel_config) == [{"pod": "pod-1", "direction": "in"}]
+
+
+class TestTransformToCdf:
+    def test_shares_count_every_row_but_skip_non_positive_points(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(panel_type="cdf", transform=PanelTransform(value="d"))
+        data = [{"d": 0}, {"d": 10}, {"d": 10}, {"d": 20}, {"d": None}]
+
+        option = processor._transform_to_cdf(data, panel_config)
+
+        assert option["series"][0]["data"] == [[10.0, 0.75], [20.0, 1.0]]
+
+    def test_many_values_are_thinned_keeping_both_ends(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(panel_type="cdf", transform=PanelTransform(value="d"))
+        data = [{"d": 1 + i / 10} for i in range(3 * CDF_POINTS)]
+
+        points = processor._transform_to_cdf(data, panel_config)["series"][0]["data"]
+
+        assert len(points) <= CDF_POINTS
+        assert points[0] == [1.0, round(1 / len(data), 5)]
+        assert points[-1] == [data[-1]["d"], 1.0]
+        assert [y for _, y in points] == sorted(y for _, y in points)
+
+
+class TestTransformToBar:
+    def test_distinct_values_per_group_in_order_of_first_sent(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            panel_type="bar",
+            transform=PanelTransform(groupBy="msgId", value="pod", orderBy="sentAt"),
+        )
+        data = [
+            {"msgId": 7, "pod": "a", "sentAt": "2026-11-19T09:00:02"},
+            {"msgId": 7, "pod": "b", "sentAt": "2026-11-19T09:00:02"},
+            {"msgId": 7, "pod": "b", "sentAt": "2026-11-19T09:00:02"},
+            {"msgId": 3, "pod": "a", "sentAt": "2026-11-19T09:00:05"},
+            {"msgId": 9, "pod": "a", "sentAt": "2026-11-19T09:00:01.5"},
+            {"msgId": 9, "pod": "c", "sentAt": "2026-11-19T09:00:01.5"},
+            {"msgId": 9, "pod": "d", "sentAt": "2026-11-19T09:00:01.5"},
+        ]
+
+        option = processor._transform_to_bar(data, panel_config)
+
+        assert option["xAxis"]["data"] == ["9", "7", "3"]
+        assert option["series"][0]["data"] == [3, 2, 1]
+
+
+class TestTransformToBand:
+    def test_rate_per_series_drops_counter_resets(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            panel_type="band", transform=PanelTransform(x="timestamp", y="value", rate=True)
+        )
+        times = ["2026-11-19T09:00:00", "2026-11-19T09:00:30", "2026-11-19T09:01:00"]
+        counters = {"a": [0, 300, 600], "b": [0, 600, 1200], "c": [0, 900, 100]}
+        data = [
+            {"timestamp": t, "value": v, "pod": pod, "direction": "in"}
+            for pod, values in counters.items()
+            for t, v in zip(times, values)
+        ]
+
+        series = {
+            s["name"]: s["data"] for s in processor._transform_to_band(data, panel_config)["series"]
+        }
+
+        start = 1795078830000
+        assert series["median"] == [[start, 20.0], [start + 30000, 15.0]]
+        assert series["p5"] == [[start, 11.0], [start + 30000, 10.5]]
+        assert series["p5 to p95"] == [[start, 18.0], [start + 30000, 9.0]]

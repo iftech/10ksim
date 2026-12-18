@@ -56,6 +56,7 @@ def list_families(request: Request) -> Dict[str, Any]:
             {
                 "id": experiment.id,
                 "title": experiment.title,
+                "display_title": experiment.display_title,
                 "panel_count": len(experiment.panels),
                 "dataset_count": len(experiment.datasets),
                 "metadata": experiment.metadata,
