@@ -1,7 +1,9 @@
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import requests
 
 from src.analysis.post_run import fetch
 from src.analysis.post_run import publish as publish_module
@@ -21,7 +23,16 @@ EXP = {
         },
     },
 }
-BODY = {"title": "run", "datasets": [{"name": "mesh-peers"}, {"name": "received"}]}
+WINDOW = {"start": "2026-09-16T10:10:00+00:00", "end": "2026-09-16T10:16:30+00:00"}
+BODY = {
+    "title": "run",
+    "datasets": [{"name": n, "timeRange": WINDOW} for n in ("mesh-peers", "received")],
+}
+
+
+def _stored(names=("mesh-peers", "received"), start="2026-09-16T10:10:00"):
+    """Datasets as the dashboard returns them, with times that have no zone."""
+    return [{"name": n, "timeRange": {"start": start, "end": "2026-09-16T10:16:30"}} for n in names]
 
 
 class _Response:
@@ -38,27 +49,57 @@ class _Response:
         if not self.ok:
             raise RuntimeError(self.status_code)
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
 
 def _dashboard(monkeypatch, post, existing, rows):
     """A dashboard answering a POST with `post`, holding `existing`, its datasets with `rows`."""
     deleted = []
 
     def get(url, **kwargs):
-        if url == "http://dash/experiments":
-            return _Response(200, [{"id": "e0", "title": "other"}, existing])
-        name = url.removeprefix("http://dash/experiments/e1/datasets/").removesuffix("/data")
+        experiments = [dict(e) for e in ({"id": "e0", "title": "other"}, existing) if e]
+        path = url.removeprefix("http://dash/experiments").strip("/").split("/")
+        if path == [""]:
+            return _Response(200, experiments)
+        found = next((e for e in experiments if e["id"] == path[0]), None)
+        if found is None:
+            return _Response(404)
+        if len(path) == 1:
+            return _Response(200, found)
+        name = path[2]
         if isinstance(rows.get(name), Exception):
             raise rows[name]
         if name not in rows:
             return _Response(404)
         return _Response(200, {"data": [{}] * rows[name]})
 
-    monkeypatch.setattr(publish_module.requests, "post", lambda *a, **k: post)
+    def create(*args, **kwargs):
+        if isinstance(post, Exception):
+            raise post
+        return post
+
+    monkeypatch.setattr(publish_module.requests, "post", create)
     monkeypatch.setattr(publish_module.requests, "get", get)
     monkeypatch.setattr(
         publish_module.requests, "delete", lambda url, **k: deleted.append(url) or _Response(204)
     )
     return deleted
+
+
+def _clock(monkeypatch, on_sleep=lambda: None):
+    """Time that passes only while publish sleeps."""
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        on_sleep()
+
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(publish_module, "time", clock)
 
 
 def _vm(monkeypatch, discovered, metrics):
@@ -127,6 +168,7 @@ def test_a_created_experiment_that_fails_its_check_is_removed(monkeypatch, rows,
     ],
 )
 def test_an_experiment_already_there_is_checked_but_never_removed(monkeypatch, datasets, rows, bad):
+    _clock(monkeypatch, lambda: pytest.fail("waited on an experiment not being processed"))
     existing = {"id": "e1", "title": "run", "datasets": [{"name": n} for n in datasets]}
     deleted = _dashboard(monkeypatch, _Response(409), existing, rows)
 
@@ -135,6 +177,62 @@ def test_an_experiment_already_there_is_checked_but_never_removed(monkeypatch, d
     else:
         with pytest.raises(PublishError, match=bad):
             publish(BODY, token="t", url="http://dash", expected={"received": 5})
+    assert deleted == []
+
+
+@pytest.mark.parametrize("finishes, error", [(True, None), (False, "still being processed")])
+def test_a_create_that_times_out_is_checked_once_the_dashboard_has_processed_it(
+    monkeypatch, finishes, error
+):
+    existing = {"id": "e1", "title": "run", "datasets": _stored(), "processing": True}
+    rows = {"mesh-peers": 3}
+    deleted = _dashboard(monkeypatch, requests.ReadTimeout(), existing, rows)
+
+    def processed():
+        if finishes:
+            existing["processing"] = False
+            rows["received"] = 5
+
+    _clock(monkeypatch, processed)
+
+    if error is None:
+        assert publish(BODY, token="t", url="http://dash", expected={"received": 5}) == "e1"
+    else:
+        with pytest.raises(PublishError, match=error):
+            publish(BODY, token="t", url="http://dash", expected={"received": 5})
+    assert deleted == []
+
+
+def test_a_create_that_times_out_and_fails_on_the_dashboard_raises(monkeypatch):
+    _dashboard(monkeypatch, requests.ReadTimeout(), None, {})
+
+    with pytest.raises(PublishError, match="removed it"):
+        publish(BODY, token="t", url="http://dash")
+
+
+def test_a_create_removed_while_waiting_raises_even_if_its_title_comes_back(monkeypatch):
+    existing = {"id": "e1", "title": "run", "datasets": _stored(), "processing": True}
+    rows = {"mesh-peers": 3}
+    _dashboard(monkeypatch, requests.ReadTimeout(), existing, rows)
+    # The dashboard removes e1 and another publish stores the same title as e2.
+    _clock(monkeypatch, lambda: existing.update(id="e2", processing=False))
+
+    with pytest.raises(PublishError, match="removed it"):
+        publish(BODY, token="t", url="http://dash")
+
+
+@pytest.mark.parametrize(
+    "datasets, differ",
+    [(_stored(["mesh-peers"]), "received"), (_stored(start="2026-09-16T11:10:00"), "mesh-peers")],
+)
+def test_a_create_that_times_out_is_not_taken_for_another_experiment_of_its_title(
+    monkeypatch, datasets, differ
+):
+    existing = {"id": "e1", "title": "run", "datasets": datasets}
+    deleted = _dashboard(monkeypatch, requests.ReadTimeout(), existing, {"mesh-peers": 3})
+
+    with pytest.raises(PublishError, match=f"not this publish.*{differ}"):
+        publish(BODY, token="t", url="http://dash")
     assert deleted == []
 
 
