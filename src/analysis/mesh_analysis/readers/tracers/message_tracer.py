@@ -1,17 +1,19 @@
 # Python Imports
 import logging
-from dataclasses import dataclass
-from typing import Callable, Dict, List, Self, Tuple
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Literal, Self, Tuple
 
 import pandas as pd
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
+LogFormat = Literal["TEXT", "JSON"]
+
 
 @dataclass
 class TracePair:
-    regex: str
+    regex: str | None
     convert: Callable[[List[str]], pd.DataFrame]
 
 
@@ -20,11 +22,35 @@ class PatternGroup:
     name: str
     trace_pairs: List[TracePair]
     query: str
+    fields: List[str] = field(default_factory=lambda: ["_msg"])
 
 
 class MessageTracer(BaseModel):
     patterns: List[PatternGroup] = Field(default_factory=list)
     extra_fields: List[str] = Field(default_factory=list)
+
+    def _with_json_pattern(
+        self,
+        name: str,
+        message: str,
+        fields: List[str],
+        convert: Callable[[List], pd.DataFrame],
+        *,
+        condition: str = "",
+    ) -> Self:
+        """Read flattened VictoriaLogs fields in the order expected by the text converter."""
+        query = f'(log.msg:i("{message}") OR i("{message}"))'
+        if condition:
+            query += f" AND {condition}"
+        self.patterns.append(
+            PatternGroup(
+                name=name,
+                trace_pairs=[TracePair(regex=None, convert=convert)],
+                query=query,
+                fields=[f"log.{key}" for key in fields],
+            )
+        )
+        return self
 
     def _trace_all_logs(self, parsed_logs: List) -> List:
         return parsed_logs

@@ -38,6 +38,18 @@ if __name__ == '__main__':
     log_analyzer.check_filter_messages()
 ```
 
+## Structured VictoriaLogs records
+
+When VictoriaLogs stores the node's JSON fields as `log.*`, select JSON mode
+before configuring the analysis checks. For example, for a Waku run deployed
+with `format_json: true`, use `WakuAnalyzer().with_log_format("JSON")`.
+`Nimlibp2pAnalyzer` accepts the same setting. Attach the VictoriaLogs data
+puller and configure the checks as usual.
+
+The default `TEXT` mode parses `_msg` and also works with local log files.
+JSON mode reads the structured fields directly. A record missing a required
+field is skipped with a warning.
+
 ## Expand
 
 If you plan to add any functionality to this, in order to maintain the code decoupled, the responsibilities are:
