@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 
 
 def get_nimlibp2p_exps(folder: Union[str, Path]) -> Iterable[dict]:
-    # Subclasses too, or the adverse-condition scenarios are skipped and never scraped.
     accepted = subclass_names(NimLibp2pExperiment)
 
     def filter_by_class(exp) -> bool:
