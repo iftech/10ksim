@@ -1,5 +1,4 @@
 # Python Imports
-import asyncio
 import json
 import logging
 import os
@@ -11,7 +10,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Generic, Literal, Optional, TypeVar, Union
+from typing import Any, ClassVar, Dict, Generic, List, Literal, Optional, TypeVar, Union
 
 from kubernetes.client import (
     ApiClient,
@@ -36,6 +35,7 @@ from ruamel import yaml
 from src.analysis.post_run_analysis import run_post_analysis
 from src.analysis.utils.log_utils import log_to_path
 from src.deployments.core.base_bridge import BaseBridge
+from src.deployments.core.code_version import code_version
 from src.deployments.core.k8s_cleanup import (
     get_cleanup,
     poll_namespace_has_objects,
@@ -45,6 +45,7 @@ from src.deployments.core.k8s_deploy import kubectl_apply
 from src.deployments.core.k8s_object import k8s_obj_to_dict
 from src.deployments.core.k8s_rollout import wait_for_rollout
 from src.deployments.registry import registry as experiment_registry
+from src.deployments.utils.async_utils import gather_cancel_on_error
 from src.deployments.utils.flatten import flatten
 from src.deployments.utils.parser import _config_model_fields_to_args
 from src.utils.cli_utils import flag_exists
@@ -68,6 +69,10 @@ V1Deployable = Union[
 
 
 logger = logging.getLogger(__name__)
+
+
+class ExperimentFailed(Exception):
+    """The run completed but its result is not usable."""
 
 
 TCfg = TypeVar("TCfg", bound=BaseModel)
@@ -119,6 +124,9 @@ class BaseExperiment(ABC, BaseModel, Generic[TCfg]):
     _workdir: Optional[Path] = None
     """Path to deployment output folder. Based off of self.output_folder"""
     _stack: Optional[ExitStack]
+
+    _failures: List[str] = PrivateAttr(default_factory=list)
+    """Reasons the run is invalid, raised once it has finished. See `fail_run`."""
 
     @model_validator(mode="after")
     def set_type(self):
@@ -197,7 +205,7 @@ class BaseExperiment(ABC, BaseModel, Generic[TCfg]):
 
         async def deploy_batch(items):
             if strategy == "parallel":
-                await asyncio.gather(*(deploy_one(dep) for dep in items))
+                await gather_cancel_on_error(*(deploy_one(dep) for dep in items))
             else:
                 for item in items:
                     await deploy_one(item)
@@ -344,6 +352,7 @@ class BaseExperiment(ABC, BaseModel, Generic[TCfg]):
         self._deployed.clear()
         self._setup_log_paths()
         self._dump_initial_metadata()
+        self.log_metadata({"code": code_version()})
 
         with log_to_path(self.out_log_path):
             with ExitStack() as self._stack:
@@ -357,6 +366,20 @@ class BaseExperiment(ABC, BaseModel, Generic[TCfg]):
         self._dump_metadata()
         if run_post_analysis:
             dispatch_post_analysis(self)
+
+        if self._failures:
+            raise ExperimentFailed(f"`{self._type}`: " + "; ".join(self._failures))
+
+    def fail_run(self, reason: str) -> None:
+        """Mark the run invalid without cutting it short.
+
+        Raising from `_run` would skip metadata and post-run analysis while cleanup still
+        deletes the pods, so the data is lost as well as the result. Recording the reason
+        lets the run finish and collect its data, then exit non-zero.
+        """
+        logger.error(reason)
+        self.log_event({"event": "run_invalid", "reason": reason})
+        self._failures.append(reason)
 
     @abstractmethod
     async def _run(self):

@@ -6,7 +6,6 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import pandas as pd
 import requests
-from httpx import Response
 from result import Err, Ok, Result
 
 # Project Imports
@@ -31,40 +30,26 @@ class VictoriaReader(Reader):
         self._tracer: MessageTracer = tracer
         self._config_query = victoria_config_query
 
-    def _fetch_data(self, url: str, headers: Dict, params: Dict, fields: List[str]):
-        """
-        Fetch log lines from VictoriaLogs.
-
-        :param fields: List of field names to extract from each JSON log object (e.g. ["_msg", "log.from_peer_id", ...]).
-                       All fields are treated as required; missing fields will cause the line to be skipped with a warning.
-        """
+    def _fetch_data(self, url: str, headers: Dict, params: Dict, extra_fields: List[str]):
         logs = []
         logger.debug(f"Fetching {params}")
         with requests.post(url=url, headers=headers, params=params, stream=True) as response:
             for line in response.iter_lines():
-                if not line:
-                    continue
-                try:
-                    parsed_object = json.loads(line)
-                except json.decoder.JSONDecodeError as e:
-                    logger.info(line)
-                    exit()
-
-                row = []
-                skip_line = False
-                for field in fields:
-                    if field not in parsed_object:
-                        logger.warning(
-                            f"Malformed log line skipped due to missing key {field}: {line}"
+                if line:
+                    try:
+                        parsed_object = json.loads(line)
+                    except json.decoder.JSONDecodeError as e:
+                        logger.info(line)
+                        exit()
+                    try:
+                        logs.append(
+                            (parsed_object["_msg"],) + tuple(parsed_object[k] for k in extra_fields)
                         )
-                        skip_line = True
-                        break
-                    row.append(parsed_object[field])
-                if skip_line:
-                    continue
-                logs.append(tuple(row))
-
+                    except KeyError as e:
+                        logger.warning(f"Malformed log line skipped due to missing key {e}: {line}")
+                        continue
         logger.debug(f"Fetched {len(logs)} log lines")
+
         return logs
 
     def make_queries(self) -> List[List[Tuple]]:
@@ -85,25 +70,19 @@ class VictoriaReader(Reader):
 
         results = [[] for _ in self._tracer.patterns]
         for i, pattern_group in enumerate(self._tracer.patterns):
-            fields = pattern_group.fields + self._tracer.extra_fields
             logs = self._fetch_data(
                 self._config_query["url"],
                 self._config_query["headers"],
                 params[i],
-                fields,
+                self._tracer.extra_fields,
             )
             query_results = [[] for _ in pattern_group.trace_pairs]
             for log_line in logs:
                 for j, trace_pair in enumerate(pattern_group.trace_pairs):
                     pattern = trace_pair.regex
-                    if pattern is None:
-                        query_results[j].append(list(log_line))
-                        continue
-                    # Apply regex to the first field. Usually, this should be _msg.
                     match = re.search(pattern, log_line[0])
                     if match:
                         match_as_list = list(match.groups())
-                        # Append extra fields (if any). log_line[1:] corresponds to fields after _msg.
                         match_as_list.extend(log_line[1:])
                         query_results[j].append(match_as_list)
 
@@ -117,7 +96,7 @@ class VictoriaReader(Reader):
 
         return dfs
 
-    def single_query_info(self) -> Result[Dict, Response]:
+    def single_query_info(self) -> Result[Dict, requests.Response]:
         response = requests.post(**self._config_query)
         if response.status_code != 200:
             logger.error(f"Request failed with status code: {response.status_code}")

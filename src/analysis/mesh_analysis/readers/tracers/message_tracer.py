@@ -1,6 +1,7 @@
 # Python Imports
 import logging
-from typing import Callable, List, Optional, Self
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Self, Tuple
 
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -8,14 +9,15 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger(__name__)
 
 
-class TracePair(BaseModel):
-    regex: Optional[str] = None
+@dataclass
+class TracePair:
+    regex: str
     convert: Callable[[List[str]], pd.DataFrame]
 
 
-class PatternGroup(BaseModel):
+@dataclass
+class PatternGroup:
     name: str
-    fields: List[str] = Field(default_factory=lambda: ["_msg"])
     trace_pairs: List[TracePair]
     query: str
 
@@ -30,15 +32,14 @@ class MessageTracer(BaseModel):
     def with_wildcard_pattern(self) -> Self:
         self.patterns.append(
             PatternGroup(
-                name="wildcard",
-                fields=["_msg"],
-                trace_pairs=[TracePair(regex="(.*)", convert=self._trace_all_logs)],
+                "wildcard",
+                [TracePair(regex="(.*)", convert=self._trace_all_logs)],
                 query="*",
             )
         )
         return self
 
-    def trace(self, parsed_logs: List[List[tuple]]) -> dict[str, list[pd.DataFrame]]:
+    def trace(self, parsed_logs: List[List[Tuple]]) -> Dict[str, List[pd.DataFrame]]:
         """
         :type parsed_logs: List[List[List]]
         :param parsed_logs: List of groups of matched patterns.

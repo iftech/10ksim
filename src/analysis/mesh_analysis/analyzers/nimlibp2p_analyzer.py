@@ -1,7 +1,7 @@
 import logging
 import traceback
 from pathlib import Path
-from typing import Dict, Iterable, List, Literal, Optional, Self
+from typing import Iterable, List, Optional, Self
 
 import pandas as pd
 import seaborn as sns
@@ -21,6 +21,8 @@ sns.set_theme()
 class Node(BaseModel):
     name: str
     id: Optional[str]
+    missing: Optional[NonNegativeInt] = None
+    """How many of the run's messages this node never received."""
 
 
 class MissingMessages(BaseModel):
@@ -59,12 +61,6 @@ class Nimlibp2pAnalyzer(Analyzer):
     """
 
     msg_hash_key: str = "msgId"
-    enable_cache: bool = False
-    log_format: Optional[Literal["TEXT", "JSON"]] = "TEXT"
-
-    def with_log_format(self, log_format: Literal["TEXT", "JSON"]) -> Self:
-        self.log_format = log_format
-        return self
 
     def with_ss_check(
         self,
@@ -146,8 +142,8 @@ class Nimlibp2pAnalyzer(Analyzer):
         return (
             Nimlibp2pTracer()
             .with_extra_fields(extra_fields)
-            .with_received_pattern_group(log_format=self.log_format)
-            .with_sent_pattern_group(log_format=self.log_format)
+            .with_received_pattern_group()
+            .with_sent_pattern_group()
         )
 
     def analyze_reliability(
@@ -286,22 +282,13 @@ class Nimlibp2pAnalyzer(Analyzer):
 
         return Ok(None)
 
-    def _merge_dfs(
-        self, dfs: List[Dict[str, List[pd.DataFrame]]], has_shard: bool
-    ) -> List[pd.DataFrame]:
+    def _merge_dfs(self, dfs: List[List[pd.DataFrame]], has_shard: bool) -> List[pd.DataFrame]:
         logger.info("Merging and sorting information")
 
-        # Collect all "received_*" groups into one logical received DataFrame
-        received_parts = []
-        for group in dfs:
-            for key, df_list in group.items():
-                if key.startswith("received"):
-                    received_parts.extend(df_list)
-
-        received_df = (
-            pd.concat(received_parts, ignore_index=True) if received_parts else pd.DataFrame()
+        received_df = pd.concat(
+            [pd.concat(group["received"], ignore_index=True) for group in dfs],
+            ignore_index=True,
         )
-
         if has_shard:
             received_df = received_df.assign(
                 shard=received_df["kubernetes.pod_name"].str.extract(r".*-(\d+)-").astype(int)
@@ -312,15 +299,10 @@ class Nimlibp2pAnalyzer(Analyzer):
         received_df.set_index(columns, inplace=True)
         received_df.sort_index(inplace=True)
 
-        # Collect all "sent_*" groups into one logical received DataFrame
-        sent_parts = []
-        for group in dfs:
-            for key in group:
-                if "sent" in group:
-                    sent_parts.extend(group["sent"])
-
-        sent_df = pd.concat(sent_parts, ignore_index=True) if sent_parts else pd.DataFrame()
-
+        sent_df = pd.concat(
+            [pd.concat(group["sent"], ignore_index=True) for group in dfs],
+            ignore_index=True,
+        )
         if has_shard:
             sent_df = sent_df.assign(
                 shard=sent_df["kubernetes.pod_name"].str.extract(r".*-(\d+)-").astype(int)
@@ -439,7 +421,9 @@ class Nimlibp2pAnalyzer(Analyzer):
             missing_hashes.extend(pivot_df[pivot_df[pod].isna()].index.tolist())
             pod_name = df[df[peer_identifier] == item[0]]["kubernetes.pod_name"].iloc[0]
             node_id = None if peer_identifier == "kubernetes.pod_name" else item[0]
-            nodes.append(Node(name=pod_name, id=node_id))
+            nodes.append(
+                Node(name=pod_name, id=node_id, missing=max(0, int(unique_messages - count)))
+            )
             logger.warning(
                 f"Node {item[0]} ({pod_name}) {item[1]}/{unique_messages}: {missing_hashes}"
             )
@@ -464,7 +448,9 @@ class Nimlibp2pAnalyzer(Analyzer):
                 "kubernetes.pod_name"
             ].iloc[0]
             node_id = None if peer_identifier == "kubernetes.pod_name" else item[0]
-            results.append(Node(name=pod_name, id=node_id))
+            results.append(
+                Node(name=pod_name, id=node_id, missing=max(0, int(unique_messages - count)))
+            )
             logger.warning(
                 f"Node {item[0]} ({pod_name}) {item[1]}/{unique_messages}: {missing_hashes}"
             )
