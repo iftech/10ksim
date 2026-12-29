@@ -18,6 +18,7 @@ from .registration import RegistrationTracker
 
 logger = logging.getLogger(__name__)
 EVIDENCE_MESSAGES = TARGET_MESSAGES | SEARCHER_MESSAGES
+RETRYABLE_LOG_STATUSES = {400, 404, 500, 502, 503, 504}
 
 
 def utcnow():
@@ -44,7 +45,7 @@ class TargetClient(DiscoveryClient):
             try:
                 await self.logs(pod)
             except ApiException as error:
-                if error.status not in (400, 404, 500, 502, 503, 504):
+                if error.status not in RETRYABLE_LOG_STATUSES:
                     raise
             except HTTPError:
                 pass
@@ -110,7 +111,7 @@ class TargetClient(DiscoveryClient):
                 if start is not None:
                     return start
             except ApiException as error:
-                if error.status not in (400, 404, 500, 502, 503, 504):
+                if error.status not in RETRYABLE_LOG_STATUSES:
                     raise
             except HTTPError:
                 pass
@@ -144,6 +145,9 @@ class TargetClient(DiscoveryClient):
         while asyncio.get_running_loop().time() < deadline:
             try:
                 logs = await self.logs(pod)
+            except ApiException as error:
+                if error.status not in RETRYABLE_LOG_STATUSES:
+                    raise
             except HTTPError:
                 pass  # Retry transient log reads until the registration deadline.
             else:
