@@ -300,3 +300,14 @@ def test_summary_is_the_runs_own_delivery_check_and_latency(tmp_path):
         "max": 100.0,
         "deliveries": 100,
     }
+
+
+def test_expected_deliveries_count_the_messages_in_the_logs(tmp_path):
+    exp = {"params": {"num_messages": 5, "num_relay_nodes": 3}}
+    summary = tmp_path / "analysis_data/summary"
+    summary.mkdir(parents=True)
+    (summary / "sent.csv").write_text("msgId,timestamp\n1,t\n2,t\n")
+    (summary / "received.csv").write_text("msgId,delayMs\n1,4\n2,4\n2,5\n3,4\n")
+    (tmp_path / "analysis_data/delivery_cross_check.json").write_text('{"from_logs": 4}')
+
+    assert run_summary(exp, tmp_path)["delivery"] == {"expected": 9, "from_logs": 4}

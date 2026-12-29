@@ -331,6 +331,8 @@ def run_panels(exp: dict, datasets: List[str]) -> List[dict]:
                 "groupBy": "msgId",
                 "value": "pod_name",
                 "orderBy": "sentAt",
+                "groupsFrom": "sent",
+                "groupsOrderBy": "timestamp",
                 "filter": {"pod_name": pods},
             },
             {
@@ -419,13 +421,31 @@ def experiment_body(
     }
 
 
+def logged_messages(run: Path) -> Optional[int]:
+    """Distinct messages in the run's summary CSVs, or None without their message ids."""
+    ids = set()
+    for name in LOG_FIELDS:
+        path = run / SUMMARY / f"{name}.csv"
+        if not path.exists():
+            return None
+        with open(path, newline="") as f:
+            rows = csv.DictReader(f)
+            if "msgId" not in (rows.fieldnames or ()):
+                return None
+            ids.update(row["msgId"] for row in rows)
+    return len(ids)
+
+
 def run_summary(exp: dict, run: Path) -> dict:
     """Delivery and latency as the run's own analysis reports them."""
     summary = {}
     cross = run / CROSS_CHECK
     if cross.exists():
         params = exp.get("params", {})
-        expected = params.get("num_messages", 0) * params.get("num_relay_nodes", 0)
+        messages = logged_messages(run)
+        if messages is None:
+            messages = params.get("num_messages", 0)
+        expected = messages * params.get("num_relay_nodes", 0)
         summary["delivery"] = {"expected": expected} | json.loads(cross.read_text())
     latency = latency_percentiles(run)
     if latency:
