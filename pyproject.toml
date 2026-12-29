@@ -4,9 +4,6 @@ version = "0.1.0"
 description = "Add your description here"
 requires-python = ">=3.11"
 dependencies = [
-    "dateparser>=1.2.2",
-    "httpx>=0.28.1",
-    "humanfriendly>=10.0",
     "kubernetes>=33.1.0",
     "aiohttp>=3.9.0",
     "pandas>=2.3.1",
@@ -16,6 +13,10 @@ dependencies = [
     "result>=0.17.0",
     "ruamel-yaml==0.17.21",
     "seaborn>=0.13.2",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "pymongo>=4.9",
+    "pyjwt>=2.9",
 ]
 
 [dependency-groups]
@@ -34,7 +35,8 @@ line-length = 100
 target-version = ["py311"]
 
 [tool.pytest.ini_options]
-testpaths = ["src"]
+pythonpath = ["."]
+testpaths = ["src", "dst_dashboard"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

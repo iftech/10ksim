@@ -1,0 +1,86 @@
+# Not in Fleet; applied by hand. Needs the dst-mongo-dev-root-credentials Secret (keys username, password).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dst-mongo-dev-pvc
+  namespace: dst-dashboard
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn-vaclab
+  resources:
+    requests:
+      storage: 40Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb-dev
+  namespace: dst-dashboard
+spec:
+  serviceName: mongodb-dev
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mongodb-dev
+  template:
+    metadata:
+      labels:
+        app: mongodb-dev
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - metal-01.he-eu-hel1.misc.vacdst
+      tolerations:
+        - key: "dedicated"
+          operator: "Equal"
+          value: "monitoring"
+          effect: "PreferNoSchedule"
+      containers:
+        - name: mongodb-dev
+          image: mongo:8
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 27017
+              name: mongodb-dev
+              protocol: TCP
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: dst-mongo-dev-root-credentials
+                  key: username
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dst-mongo-dev-root-credentials
+                  key: password
+          volumeMounts:
+            - name: mongo-data-dev
+              mountPath: /data/db
+      volumes:
+      - name: mongo-data-dev
+        persistentVolumeClaim:
+          claimName: dst-mongo-dev-pvc
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb-dev
+  namespace: dst-dashboard
+spec:
+  type: ClusterIP
+  selector:
+    app: mongodb-dev
+  ports:
+    - name: mongodb-dev
+      protocol: TCP
+      port: 8021
+      targetPort: 27017

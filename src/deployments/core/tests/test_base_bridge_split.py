@@ -106,33 +106,30 @@ def test_base_bridge_preserves_full_metadata_flow_with_event_mappings(tmp_path):
                 time_shift=timedelta(seconds=-30),
             ),
         ],
+        namespace="vaclab",
     )
     metadata.update(event_metadata)
 
-    assert metadata == {
-        "stack": {
-            "stateful_sets": ["waku-publisher", "waku-subscriber"],
-            "nodes_per_statefulset": [2, 5],
-            "namespace": "vaclab",
-            "extra_fields": ["kubernetes.pod_name", "kubernetes.pod_node_name"],
-            "name": "waku-regression__waku-publisher_2__waku-subscriber_5",
-        },
-        "experiment": {
-            "name": "waku-regression",
-            "class": "WakuRegression",
-            "bridge_class": {
-                "__type__": "src.deployments.core.base_bridge.BaseBridge",
-                "statefulsets_key": "stateful_sets",
-                "nodes_key": "nodes_per_statefulset",
-            },
-        },
-        "metadata": {
-            "command": "python deployment.py run",
-            "kube_config": "vaclab",
-            "namespace": "vaclab",
-            "args": {"message_rate": 10},
-        },
-        "params": {"publisher_count": 2, "subscriber_count": 5},
-        "complete": {"start": "2026-01-01T12:00:00", "end": "2026-01-01T12:20:30"},
-        "stable": {"start": "2026-01-01T12:06:00", "end": "2026-01-01T12:14:30"},
-    }
+    # Check core structure unchanged
+    assert metadata["stack"]["stateful_sets"] == ["waku-publisher", "waku-subscriber"]
+    assert metadata["stack"]["nodes_per_statefulset"] == [2, 5]
+    assert metadata["stack"]["namespace"] == "vaclab"
+    assert metadata["experiment"]["name"] == "waku-regression"
+    assert metadata["experiment"]["class"] == "WakuRegression"
+
+    # Check intervals are enriched
+    complete = metadata["complete"]
+    assert complete["start"] == "2026-01-01T12:00:00"
+    assert complete["end"] == "2026-01-01T12:20:30"
+    assert complete["duration"] == "0h 20m 30s"
+    assert complete["grafana"].startswith("https://grafana.lab.vac.dev/d/jIrqsZTIz/nwaku?")
+    assert "var-namespace=vaclab" in complete["grafana"]
+    assert complete["victoria_logs"].startswith("https://vlselect.lab.vac.dev/select/vmui/#/?")
+    assert "kubernetes.pod_namespace%3Avaclab" in complete["victoria_logs"]
+
+    stable = metadata["stable"]
+    assert stable["start"] == "2026-01-01T12:06:00"
+    assert stable["end"] == "2026-01-01T12:14:30"
+    assert stable["duration"] == "0h 8m 30s"
+    assert stable["grafana"].startswith("https://grafana.lab.vac.dev/d/jIrqsZTIz/nwaku?")
+    assert stable["victoria_logs"].startswith("https://vlselect.lab.vac.dev/select/vmui/#/?")

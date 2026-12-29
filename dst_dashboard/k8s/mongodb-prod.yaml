@@ -1,0 +1,86 @@
+# Prod is deployed by Fleet from iftech/vaclab-2 (fleet/dst-dashboard, branch mamoutou/system_workload_migration); keep this copy in sync.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dst-mongo-prod-pvc
+  namespace: dst-dashboard
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn-vaclab
+  resources:
+    requests:
+      storage: 100Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb-prod
+  namespace: dst-dashboard
+spec:
+  serviceName: mongodb-prod
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mongodb-prod
+  template:
+    metadata:
+      labels:
+        app: mongodb-prod
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - metal-01.he-eu-hel1.misc.vacdst
+      tolerations:
+        - key: "dedicated"
+          operator: "Equal"
+          value: "monitoring"
+          effect: "PreferNoSchedule"
+      containers:
+        - name: mongodb-prod
+          image: mongo:8
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 27017
+              name: mongodb-prod
+              protocol: TCP
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: dst-mongo-prod-credentials
+                  key: username
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dst-mongo-prod-credentials
+                  key: password
+          volumeMounts:
+            - name: mongo-data-prod
+              mountPath: /data/db
+      volumes:
+      - name: mongo-data-prod
+        persistentVolumeClaim:
+          claimName: dst-mongo-prod-pvc
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb-prod
+  namespace: dst-dashboard
+spec:
+  type: ClusterIP
+  selector:
+    app: mongodb-prod
+  ports:
+    - name: mongodb-prod
+      protocol: TCP
+      port: 8021
+      targetPort: 27017
