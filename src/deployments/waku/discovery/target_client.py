@@ -4,7 +4,8 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from kubernetes.client import ApiException
+from kubernetes.client import ApiClient, ApiException, CoreV1Api
+from kubernetes.stream import stream
 from urllib3.exceptions import HTTPError
 
 from src.deployments.core.k8s_cleanup import wait_for_cleanup
@@ -66,6 +67,38 @@ class TargetClient(DiscoveryClient):
         await asyncio.gather(*(self.stop_observing(pod) for pod in list(self._observers)))
 
         await super().close()
+
+    def _sample_clock(self, pod):
+        # stream temporarily replaces ApiClient.request. Keep concurrent log reads isolated.
+        with ApiClient(configuration=self.transport.configuration) as transport:
+            api = CoreV1Api(transport)
+            before = utcnow()
+            output = stream(
+                api.connect_get_namespaced_pod_exec,
+                pod,
+                self.namespace,
+                container=CONTAINER,
+                command=["date", "-u", "+%Y-%m-%dT%H:%M:%S.%NZ"],
+                stdout=True,
+                stderr=True,
+                _request_timeout=5,
+            )
+            after = utcnow()
+        pod_time = datetime.fromisoformat((output or "").strip())
+        if pod_time.tzinfo is None or after < before:
+            raise ValueError("Invalid clock sample")
+        midpoint = before + (after - before) / 2
+        return {
+            "clock_offset_seconds": (midpoint - pod_time).total_seconds(),
+            "clock_round_trip_seconds": (after - before).total_seconds(),
+        }
+
+    async def clock_offset(self, pod):
+        try:
+            return await asyncio.wait_for(self._request(self._sample_clock, pod), timeout=6)
+        except (ApiException, HTTPError, TimeoutError, ValueError) as error:
+            logger.warning("Could not sample clock for %s: %s", pod, error)
+            return {"clock_offset_seconds": None, "clock_offset_error": type(error).__name__}
 
     def cached_service_lookup_hit(self, pod, provider_id, service_id, start, duration):
         """Use retained exact-provider evidence without adding another API polling loop."""

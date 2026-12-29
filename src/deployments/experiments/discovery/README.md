@@ -63,6 +63,16 @@ polls `/admin/v1/peers` every second. A sighting gives the first **observed** ti
 and can lag the actual discovery. A service lookup uses its native log timestamp.
 The discv5 baseline measures finding an identity. It does not verify a service.
 
+Each trial records `polling_started_seconds`, the interval from the searcher's
+startup timestamp to the controller starting its poll loop. It includes startup
+and log collection delays. After polling, the controller runs `date` in the
+searcher's evidence container and estimates `clock_offset_seconds` as the
+controller's request midpoint minus the pod time. A positive offset inflates
+peer-store latencies. Half of `clock_round_trip_seconds` gives the timing
+uncertainty for that sample, assuming stable clocks. Latencies remain unadjusted.
+If the cluster denies `pods/exec` or the time sample fails, the offset is blank
+in `pair_results.csv` and `trial.json` records `clock_offset_error`.
+
 The [evidence wrapper](../../waku/discovery/scripts/evidence_wrapper.sh) runs in
 target and searcher containers. The builder embeds it in the pod command and
 passes the original Delivery command as arguments. It forwards node logs and

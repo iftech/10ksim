@@ -57,3 +57,26 @@ async def test_registration_does_not_retry_forbidden(client, tmp_path, mocker):
     with pytest.raises(ApiException):
         await client.wait_for_registration("target", "/rare", {"a"}, 10, tmp_path / "events")
     logs.assert_awaited_once()
+
+
+async def test_clock_offset_uses_controller_midpoint_minus_pod_time(client, mocker):
+    mocker.patch.object(target_client, "utcnow", side_effect=[NOW, NOW + timedelta(seconds=0.2)])
+    mocker.patch.object(target_client, "stream", return_value="2026-12-14T20:00:00.350000000Z\n")
+    assert await client.clock_offset("probe") == {
+        "clock_offset_seconds": -0.25,
+        "clock_round_trip_seconds": 0.2,
+    }
+
+
+async def test_clock_sample_is_optional_when_exec_is_forbidden(client, mocker):
+    mocker.patch.object(target_client, "stream", side_effect=ApiException(status=403))
+    result = await client.clock_offset("probe")
+    assert result["clock_offset_seconds"] is None
+    assert result["clock_offset_error"] == "ApiException"
+
+
+async def test_clock_sample_requires_a_timezone(client, mocker):
+    mocker.patch.object(target_client, "stream", return_value="2026-12-14T20:00:00")
+    result = await client.clock_offset("probe")
+    assert result["clock_offset_seconds"] is None
+    assert result["clock_offset_error"] == "ValueError"

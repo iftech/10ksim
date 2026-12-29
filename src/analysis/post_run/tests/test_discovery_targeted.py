@@ -1,6 +1,30 @@
+import csv
 import json
 
+from src.analysis.post_run.discovery.targeted import write_pair_results
 from src.analysis.post_run.discovery.trials import summarize_service_lookup, summarize_trial
+
+
+def test_pair_results_keep_clock_diagnostics_and_support_older_trials(tmp_path):
+    path = tmp_path / "pair_results.csv"
+    trial = {
+        "trial": 0,
+        "pod": "probe",
+        "backend": "discv5",
+        "valid": True,
+        "duration_seconds": 120,
+    }
+    timing = {
+        "polling_started_seconds": 2.5,
+        "clock_offset_seconds": -0.25,
+        "clock_round_trip_seconds": 0.2,
+    }
+    write_pair_results([trial, {**trial, "trial": 1, **timing}], path)
+    with path.open() as output:
+        old, current = csv.DictReader(output)
+    for key, value in timing.items():
+        assert old[key] == ""
+        assert float(current[key]) == value
 
 
 def test_peer_sighting_is_not_proof_of_a_matching_service_lookup():

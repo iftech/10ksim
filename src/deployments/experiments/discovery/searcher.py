@@ -25,6 +25,8 @@ async def run_searcher(exp, client, record, previous_probe_ids):
     try:
         start = await start_searcher(exp, client, nodes, folder, record, previous_probe_ids)
         await poll_searcher(exp.config, client, pod, start, folder, record)
+        # Sample after polling so the clock diagnostic cannot delay a peer sighting.
+        record.update(await client.clock_offset(pod))
         await verify_searcher(client, record)
         record["status"] = "completed"
     except asyncio.CancelledError:
@@ -171,9 +173,10 @@ def found_target(sample, target_id):
     return False
 
 
-def search_clock(start):
+def search_clock(start, record):
     loop = asyncio.get_running_loop()
     offset = (utcnow() - start).total_seconds()
+    record["polling_started_seconds"] = offset
     if offset < 0:
         raise ValueError(
             "Backend timestamp is in the future; synchronize cluster/controller clocks"
@@ -183,7 +186,7 @@ def search_clock(start):
 
 
 async def poll_searcher(config, client, pod, start, folder, record):
-    elapsed = search_clock(start)
+    elapsed = search_clock(start, record)
     successful, stop_reason = await _collect_samples(
         config, client, pod, start, folder, record, elapsed
     )

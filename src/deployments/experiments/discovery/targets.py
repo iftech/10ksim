@@ -173,6 +173,6 @@ def ground_truth(config, seeds, background, pairs):
         },
         "measurement": "Fresh searchers find one persistent target; discv5 uses peer-store sightings and service discovery requires the exact service lookup",
         "discv5_baseline": "Provider-ID discovery only; excludes service identification/validation",
-        "clock": "Preserved native JSON event timestamps and synchronized controller UTC",
+        "clock": "Native JSON timestamps and controller UTC. Per-trial clock offset estimates controller minus searcher time, without correcting latencies.",
         "interpretation": "Rounds reuse a mature mesh and target; network caches and previous-searcher records persist, so rounds are correlated",
     }

@@ -85,3 +85,12 @@ async def test_deployment_delay_cannot_turn_expired_registration_into_timeout(tm
     with pytest.raises(ValueError, match="full search window"):
         await searcher.start_searcher(exp, client, None, tmp_path, record, set())
     client.inventory.assert_not_called()
+
+
+async def test_polling_start_includes_startup_delay(mocker):
+    start = datetime.now(timezone.utc)
+    mocker.patch.object(searcher, "utcnow", return_value=start + timedelta(seconds=3))
+    record = {}
+    elapsed = searcher.search_clock(start, record)
+    assert record["polling_started_seconds"] == 3
+    assert elapsed() >= 3
