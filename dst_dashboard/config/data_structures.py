@@ -69,6 +69,8 @@ class PanelTransform(BaseModel):
     firstN: Optional[int] = None  # First N items (no sorting)
     filter: Optional[Dict[str, str]] = None  # Keep rows whose field matches each regex
     orderBy: Optional[str] = None  # Bar: groups ordered by this field's smallest value
+    groupsFrom: Optional[str] = None  # Bar: dataset whose other groups get a bar at 0
+    groupsOrderBy: Optional[str] = None  # Bar: that dataset's field to order them by
     rate: bool = False  # Band: per-second rate of a counter, per series
 
 
