@@ -1,9 +1,10 @@
 # Python Imports
+import json
 import logging
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 from pydantic import NonNegativeInt
@@ -12,6 +13,7 @@ from result import Err, Ok, Result
 from src.analysis.mesh_analysis.readers.builders.victoria_reader_builder import (
     VictoriaReaderBuilder,
 )
+from src.analysis.mesh_analysis.readers.tracers.message_tracer import MessageTracer
 from src.analysis.mesh_analysis.stacks.stack_analysis import StackAnalysis
 from src.analysis.utils import path_utils
 from src.analysis.utils.log_utils import apply_config, capture_current_logging, get_log_queue
@@ -35,6 +37,7 @@ class VaclabStackAnalysis(StackAnalysis):
         for stateful_set_name, num_nodes_in_stateful_set in zip(
             stateful_sets, nodes_per_stateful_set
         ):
+            empty = []
             with ProcessPoolExecutor(
                 n_jobs,
                 initializer=apply_config,
@@ -52,6 +55,8 @@ class VaclabStackAnalysis(StackAnalysis):
                     try:
                         statefulset_name, node_index, df_dict = future.result()
                         dfs.append(df_dict)
+                        if not any(len(df) for group in df_dict.values() for df in group):
+                            empty.append(f"{statefulset_name}-{node_index}")
                         if i % 50 == 0 or i == num_nodes_in_stateful_set:
                             logger.info(
                                 f"Processed {statefulset_name}-{node_index} {i}/{num_nodes_in_stateful_set} nodes in stateful set <{stateful_set_name}>"
@@ -62,9 +67,23 @@ class VaclabStackAnalysis(StackAnalysis):
                         logger.error(f"Error retrieving logs for node {failed[-1]}: {e}")
                         logger.error(traceback.format_exc())
 
+            if empty:
+                failed.extend(set(empty) - self._pods_with_logs(stateful_set_name))
+
         if failed:
             raise RuntimeError(f"No logs for {len(failed)} nodes: {', '.join(sorted(failed))}")
         return dfs
+
+    def _pods_with_logs(self, stateful_set: str) -> Set[str]:
+        """The stateful set's pods with at least one log line in the window."""
+        builder = self._reader_builder.model_copy(
+            update={"tracer": MessageTracer().with_wildcard_pattern()}
+        )
+        reader = builder.build_with_pod_name(stateful_set, uniq_by="uniq by (kubernetes.pod_name)")
+        result = reader.multiline_query_info()
+        if result.is_err():
+            raise ValueError(result.err_value)
+        return {json.loads(line)["kubernetes.pod_name"] for line in result.ok_value if line}
 
     def _extract_dataframe_single_node(
         self, statefulset_name: str, node_index: int
