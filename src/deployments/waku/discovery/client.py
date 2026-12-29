@@ -116,3 +116,26 @@ class DiscoveryClient:
                 for pod in pods
             }
         return dict(await gather_cancel_on_error(*(self._identify(pod) for pod in pods)))
+
+    async def pod_logs(self, pod, container, *, timestamps=False, timeout=15):
+        """Read raw log text so the SDK cannot turn a single JSON event into Python repr."""
+
+        def request():
+            response = self.transport.call_api(
+                "/api/v1/namespaces/{namespace}/pods/{name}/log",
+                "GET",
+                path_params={"namespace": self.namespace, "name": pod},
+                query_params=[("container", container), ("timestamps", timestamps)],
+                # Kubernetes may return plain text on success and a JSON error.
+                header_params={"Accept": "*/*"},
+                auth_settings=["BearerToken"],
+                _preload_content=False,
+                _return_http_data_only=True,
+                _request_timeout=(5, timeout),
+            )
+            try:
+                return response.read().decode()
+            finally:
+                response.release_conn()
+
+        return await self._request(request)

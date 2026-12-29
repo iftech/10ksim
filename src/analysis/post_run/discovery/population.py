@@ -13,6 +13,8 @@ from src.analysis.plotting.discovery.population import plot_curves, plot_heatmap
 from src.deployments.waku.discovery.client import stable_inventory
 from src.deployments.waku.discovery.config import BACKENDS
 
+from . import save_csv
+
 METRICS = ("discovered", "known", "connected", "discovered_backend", "known_backend")
 
 
@@ -128,13 +130,6 @@ def node_summary(record: dict, curve: list, denominator: int, eligible: bool) ->
             min(times) if valid and times else None
         )
     return result
-
-
-def save_csv(path: Path, rows: list):
-    with path.open("w", newline="") as output:
-        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
 
 
 def _read_samples(path, pods):
