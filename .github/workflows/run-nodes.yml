@@ -72,7 +72,7 @@ jobs:
 
       - name: Run
         run: |
-          args=(--values "scenario/$CONFIG" --config "$RUNNER_TEMP/kubeconfig")
+          args=(--respect-reservations --values "scenario/$CONFIG" --config "$RUNNER_TEMP/kubeconfig")
           args+=(-l "$RUNNER_TEMP/out" --namespace "$NAMESPACE")
           if [ -n "$TAG" ]; then args+=(--image-tag "$TAG"); fi
           uv run python deployment.py "${args[@]}"

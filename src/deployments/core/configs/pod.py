@@ -35,6 +35,7 @@ class PodSpecConfig(BaseModel):
     security_context: Optional[V1PodSecurityContext] = None
     automount_service_account_token: Optional[bool] = None
     affinity: Optional[V1Affinity] = None
+    termination_grace_period_seconds: Optional[int] = Field(default=None, ge=0)
 
     def with_dns_search(self, dns_search: str, *, overwrite: bool = False):
         if self.dns_config is None:
@@ -232,6 +233,7 @@ def build_pod_spec(config: PodSpecConfig) -> V1PodSpec:
         security_context=config.security_context,
         automount_service_account_token=config.automount_service_account_token,
         affinity=deepcopy(config.affinity),
+        termination_grace_period_seconds=config.termination_grace_period_seconds,
     )
 
 
