@@ -10,7 +10,6 @@ from src.deployments.waku.builders.targeted import NETWORK, participant
 from src.deployments.waku.discovery.client import stable_inventory
 from src.deployments.waku.discovery.config import BACKENDS
 from src.deployments.waku.discovery.network import discovery_entry
-from src.deployments.waku.discovery.registration import ADVERT_TTL_SECONDS
 from src.deployments.waku.discovery.target_client import utcnow
 
 
@@ -97,26 +96,17 @@ class Targets:
         truth["backends"][backend]["target_peer"] = item["target_peer"]
         truth["provider_preparation"][backend] = {"backend_started_at": start.isoformat()}
 
-    async def registration(self, truth, filename):
+    async def registration(self, truth, filename, *, window_seconds=0):
         background = truth["backends"]["service"]["background"]
-        result = await self.client.wait_for_registration(
+        return await self.client.wait_for_registration(
             self.info["service"]["target_pod"],
             self.config.target_service_id,
             {n["peer_id"] for n in background.values()},
             self.config.registration_timeout,
             self.logs / filename,
             minimum_registrars=truth["min_remote_registrars"],
+            window_seconds=window_seconds,
         )
-        fresh = {
-            r["registrar_id"]
-            for r in result.get("registrars", [result])
-            if 0
-            <= (utcnow() - datetime.fromisoformat(r["accepted_at"])).total_seconds()
-            < ADVERT_TTL_SECONDS
-        }
-        if len(fresh) < truth["min_remote_registrars"]:
-            raise ValueError("Target service has no sufficiently fresh remote registration")
-        return result
 
     async def prepare_service(self, truth):
         prep = truth["provider_preparation"]

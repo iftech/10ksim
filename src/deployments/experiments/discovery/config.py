@@ -1,6 +1,7 @@
 from pydantic import Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 
 from src.deployments.waku.discovery.config import NodeConfig
+from src.deployments.waku.discovery.registration import ADVERT_TTL_SECONDS
 
 
 class ExpConfig(NodeConfig):
@@ -40,7 +41,7 @@ class ExpConfig(NodeConfig):
         description="Distinct background registrars required before search, capped at num_nodes.",
     )
     target_settle_seconds: NonNegativeFloat = 10
-    duration_seconds: PositiveFloat = 120
+    duration_seconds: PositiveFloat = Field(default=120, lt=ADVERT_TTL_SECONDS)
     stop_when_found: bool = True
     capture_debug_logs: bool = False
     poll_interval_seconds: PositiveFloat = 1

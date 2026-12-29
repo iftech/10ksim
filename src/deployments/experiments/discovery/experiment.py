@@ -178,7 +178,9 @@ class DiscoveryExperiment(BaseExperiment[ExpConfig]):
         index = pair["trial"]
         self.log_event({"event": "search_round_preparing", "trial": index})
         pair["provider_registration_at_search"] = await targets.registration(
-            truth, f"registration_before_round_{index}.log"
+            truth,
+            f"registration_before_round_{index}.log",
+            window_seconds=self.config.duration_seconds,
         )
         await targets.verify(run.residents)
         run.active_probes.update(NETWORK.name(b, f"probe-{index}") for b in BACKENDS)

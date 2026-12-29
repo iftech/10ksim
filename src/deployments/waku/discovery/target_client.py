@@ -137,6 +137,7 @@ class TargetClient(DiscoveryClient):
         log_path,
         *,
         minimum_registrars: int = 1,
+        window_seconds: float = 0,
     ) -> dict:
         if not 1 <= minimum_registrars <= len(residents):
             raise ValueError("minimum_registrars must fit the known remote resident set")
@@ -151,7 +152,7 @@ class TargetClient(DiscoveryClient):
             except HTTPError:
                 pass  # Retry transient log reads until the registration deadline.
             else:
-                tracker.update(logs, utcnow())
+                tracker.update(logs, utcnow(), window_seconds=window_seconds)
                 result = tracker.result(minimum_registrars)
                 if result is not None:
                     return result

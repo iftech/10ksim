@@ -35,8 +35,11 @@ settings, select `values-default-admission.yaml` with the corresponding
    Ordinary nodes advertise `/logos/delivery`.
 3. Warm up both networks for 20 minutes while watching for registration.
    Require at least one current acceptance from a known remote background node.
-   Each registration check allows up to one hour. Recheck before every round
-   because acceptance evidence expires after 900 seconds.
+   Each registration check allows up to one hour. Before every round, wait
+   for enough distinct registrars whose 900-second adverts will outlast
+   the full search window. For a 120-second window, each acceptance must
+   be less than 780 seconds old. If deployment consumes that margin, the
+   service trial is invalid. The search window must be shorter than 900 seconds.
 4. Start two fresh searchers together, one per network, with a matching
    background node ordinal. With multiple residents the searcher and target
    use different entry points. The searcher receives only its entry point.

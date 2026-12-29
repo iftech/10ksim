@@ -70,6 +70,9 @@ def trial_record(config, pair, backend, preparation):
         "discovery_entries": entry["entries"],
         "entry_pod": entry["pod"],
         "target_started_at": preparation.get("backend_started_at"),
+        "registration_valid_until": (
+            pair["provider_registration_at_search"]["valid_until"] if backend == "service" else None
+        ),
         "admission_mode": config.admission_mode,
         "admission_parameters": (config.admission_parameters if backend == "service" else None),
         "relay_peer_target": config.relay_peer_target,
@@ -91,9 +94,11 @@ async def start_searcher(exp, client, nodes, folder, record, previous_probe_ids)
         record["target_age_at_search_seconds"] = (
             start - datetime.fromisoformat(target_started_at)
         ).total_seconds()
-    record["observation_ends_at"] = (
-        start + timedelta(seconds=exp.config.duration_seconds)
-    ).isoformat()
+    end = start + timedelta(seconds=exp.config.duration_seconds)
+    record["observation_ends_at"] = end.isoformat()
+    # Deployment can consume the margin left by the pre-round registration check.
+    if backend == "service" and end >= datetime.fromisoformat(record["registration_valid_until"]):
+        raise ValueError("Target registration does not cover the full search window")
     initial_probe = (await client.inventory([pod]))[pod]
     record["probe_initial"] = initial_probe
     if initial_probe["restarts"] or initial_probe["peer_id"] in previous_probe_ids:

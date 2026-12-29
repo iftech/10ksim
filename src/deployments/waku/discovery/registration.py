@@ -87,7 +87,7 @@ class RegistrationTracker:
                 f"{self.pod} advertises {provided!r} instead of {self.service}. Check the image and target configuration."
             )
 
-    def update(self, logs, now):
+    def update(self, logs, now, *, window_seconds=0):
         self.append_logs(logs)
         events = list(log_events(logs))
         self._remember_service(events)
@@ -96,25 +96,35 @@ class RegistrationTracker:
                 self.first_confirmation = evidence
             peer = evidence["registrar_id"]
             previous = self.confirmations.get(peer)
-            if previous is None or evidence["accepted_at"] > previous["accepted_at"]:
+            if previous is None or datetime.fromisoformat(
+                evidence["accepted_at"]
+            ) > datetime.fromisoformat(previous["accepted_at"]):
                 self.confirmations[peer] = evidence
         if self.confirmations:
             newest = max(self.cursor, now)
-            cutoff = newest - timedelta(seconds=ADVERT_TTL_SECONDS)
+            cutoff = newest - timedelta(seconds=ADVERT_TTL_SECONDS - window_seconds)
             self.confirmations = {
                 peer: item
                 for peer, item in self.confirmations.items()
-                if datetime.fromisoformat(item["accepted_at"]) > cutoff
+                if cutoff < datetime.fromisoformat(item["accepted_at"]) <= now
             }
 
     def result(self, minimum):
         if len(self.confirmations) < minimum:
             return None
-        confirmed = sorted(self.confirmations.values(), key=lambda item: item["accepted_at"])
+        confirmed = sorted(
+            self.confirmations.values(),
+            key=lambda item: datetime.fromisoformat(item["accepted_at"]),
+        )
+        # With extra registrars, only the most recent 'minimum' adverts need to last.
+        expires = datetime.fromisoformat(confirmed[-minimum]["accepted_at"]) + timedelta(
+            seconds=ADVERT_TTL_SECONDS
+        )
         return {
             **self.first_confirmation,
             "remote_confirmed": True,
             "ready_at": confirmed[minimum - 1]["accepted_at"],
+            "valid_until": expires.isoformat(),
             "registrar_count": len(confirmed),
             "registrars": confirmed,
         }
