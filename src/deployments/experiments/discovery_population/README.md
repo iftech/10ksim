@@ -78,3 +78,27 @@ The three CSVs contain individual polls (`population_counts.csv`), per-node
 summaries (`population_nodes.csv`) and time bins with contributing node counts
 (`population_curves.csv`). The run folder retains `ground_truth.json`,
 `nodes/` and `samples/` for offline analysis.
+
+## Resource use and peer diagnostics
+
+Each resident's sampler reads the local `/metrics` endpoint and non-loopback
+interface counters from `/proc/net/dev` alongside each peer poll. Only valid
+observers contribute to the resource summaries in `analysis_data/`.
+
+- `resources.png` shows median CPU cores, resident memory and whole-pod traffic.
+  It also shows the summed registrar advertisement expiry rate and the number
+  of polls containing rejected entries or addresses with just a peer ID.
+- `protocol_bandwidth.png` shows median rates by protocol. Discv5 counts UDP
+  payloads. Kademlia and service discovery count encoded messages. The service
+  receive counter covers replies only.
+- `outgoing_bandwidth.png` compares mean outgoing rates. Kademlia and service
+  bytes are added only when both counters cover the same interval. Resets
+  and gaps longer than 1.5 polling intervals are excluded from these rates.
+- `population_summary.json` includes the timeline and sample counts.
+  `<backend>_peer_diagnostics.jsonl` records anomalous or failed polls with
+  examples, removed peer counts and nearby counter changes, including
+  registrations, lookups and expiries when available.
+
+To investigate minutes 15–30, filter the diagnostics by `elapsed_seconds`
+from 900 to 1800. An advertisement expiry and an unusable peer address can
+coincide. These counters alone cannot establish why the address disappeared.
