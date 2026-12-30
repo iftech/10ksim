@@ -51,31 +51,29 @@ class VictoriaReader(Reader):
         self._tracer: MessageTracer = tracer
         self._config_query = victoria_config_query
 
-    def _fetch_data(self, url: str, headers: Dict, params: Dict, extra_fields: List[str]):
+    def _fetch_data(self, url: str, headers: Dict, params: Dict, fields: List[str]):
         logger.debug(f"Fetching {params}")
-        logs = with_retries(lambda: self._fetch_once(url, headers, params, extra_fields))
+        logs = with_retries(lambda: self._fetch_once(url, headers, params, fields))
         logger.debug(f"Fetched {len(logs)} log lines")
         return logs
 
-    def _fetch_once(self, url: str, headers: Dict, params: Dict, extra_fields: List[str]):
+    def _fetch_once(self, url: str, headers: Dict, params: Dict, fields: List[str]):
         logs = []
         with requests.post(
             url=url, headers=headers, params=params, stream=True, timeout=TIMEOUT_S
         ) as response:
             response.raise_for_status()
             for line in response.iter_lines():
-                if line:
-                    try:
-                        parsed_object = json.loads(line)
-                    except json.decoder.JSONDecodeError as e:
-                        raise ValueError(f"Non-JSON line from VictoriaLogs: {line}") from e
-                    try:
-                        logs.append(
-                            (parsed_object["_msg"],) + tuple(parsed_object[k] for k in extra_fields)
-                        )
-                    except KeyError as e:
-                        logger.warning(f"Malformed log line skipped due to missing key {e}: {line}")
-                        continue
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as e:
+                    raise ValueError(f"Non-JSON line from VictoriaLogs: {line}") from e
+                try:
+                    logs.append(tuple(record[key] for key in fields))
+                except KeyError as e:
+                    logger.warning("Skipping VictoriaLogs record missing field %s", e)
         return logs
 
     def make_queries(self) -> List[List[Tuple]]:
@@ -100,12 +98,15 @@ class VictoriaReader(Reader):
                 self._config_query["url"],
                 self._config_query["headers"],
                 params[i],
-                self._tracer.extra_fields,
+                pattern_group.fields + self._tracer.extra_fields,
             )
             query_results = [[] for _ in pattern_group.trace_pairs]
             for log_line in logs:
                 for j, trace_pair in enumerate(pattern_group.trace_pairs):
                     pattern = trace_pair.regex
+                    if pattern is None:
+                        query_results[j].append(list(log_line))
+                        continue
                     match = re.search(pattern, log_line[0])
                     if match:
                         match_as_list = list(match.groups())

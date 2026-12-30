@@ -99,8 +99,8 @@ class WakuAnalyzer(Nimlibp2pAnalyzer):
     def reliability_tracer(self, extra_fields) -> MessageTracer:
         return (
             WakuTracer()
-            .with_received_pattern_group()
-            .with_sent_pattern_group()
+            .with_received_pattern_group(log_format=self.log_format)
+            .with_sent_pattern_group(log_format=self.log_format)
             .with_extra_fields(extra_fields)
         )
 
@@ -244,10 +244,14 @@ class WakuAnalyzer(Nimlibp2pAnalyzer):
 
         received = pd.read_csv(received_csv, parse_dates=["timestamp"])
         lightpush = self._pull_group(
-            WakuTracer().with_lightpush_handled_pattern_group(), "lightpush_handled", lightpush_sets
+            WakuTracer().with_lightpush_handled_pattern_group(self.log_format),
+            "lightpush_handled",
+            lightpush_sets,
         )
         filter_received = self._pull_group(
-            WakuTracer().with_filter_received_pattern_group(), "filter_received", filter_sets
+            WakuTracer().with_filter_received_pattern_group(self.log_format),
+            "filter_received",
+            filter_sets,
         )
         paths = delivery_latency(received, lightpush, filter_received)
 

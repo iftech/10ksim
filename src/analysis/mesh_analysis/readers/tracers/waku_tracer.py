@@ -6,12 +6,16 @@ import pandas as pd
 
 # Project Imports
 from src.analysis.mesh_analysis.readers.tracers.message_tracer import (
+    LogFormat,
     MessageTracer,
     PatternGroup,
     TracePair,
 )
 
 logger = logging.getLogger(__name__)
+
+LEGACY_LIGHTPUSH = '(log.topics:i("waku lightpush legacy") OR i("waku lightpush legacy"))'
+MIXNET_SEND = '(log.msg:i("publishWithConn") OR i("publishWithConn"))'
 
 
 class WakuTracer(MessageTracer):
@@ -21,7 +25,22 @@ class WakuTracer(MessageTracer):
         self.extra_fields = extra_fields
         return self
 
-    def with_received_pattern_group(self) -> Self:
+    def with_received_pattern_group(self, log_format: LogFormat = "TEXT") -> Self:
+        if log_format == "JSON":
+            self._with_json_pattern(
+                "received_relay",
+                "received relay message",
+                ["my_peer_id", "msg_hash", "from_peer_id", "receivedTime"],
+                self._trace_received_in_logs,
+            )
+            self._with_lightpush_json("received_lightpush")
+            return self._with_json_pattern(
+                "received_legacy_lightpush",
+                "handling lightpush request",
+                ["peer_id", "msg_hash", "receivedTime"],
+                self._trace_legacy_lightpush_in_logs,
+                condition=LEGACY_LIGHTPUSH,
+            )
         self.patterns.append(
             PatternGroup(
                 "received",
@@ -52,8 +71,19 @@ class WakuTracer(MessageTracer):
         )
         return self
 
-    def with_lightpush_handled_pattern_group(self) -> Self:
+    def _with_lightpush_json(self, name: str) -> Self:
+        return self._with_json_pattern(
+            name,
+            "handling lightpush request",
+            ["my_peer_id", "peer_id", "msg_hash", "receivedTime"],
+            self._trace_lightpush_in_logs,
+            condition=f"NOT {LEGACY_LIGHTPUSH}",
+        )
+
+    def with_lightpush_handled_pattern_group(self, log_format: LogFormat = "TEXT") -> Self:
         """Service node handling a lightpush request: when the message entered the network."""
+        if log_format == "JSON":
+            return self._with_lightpush_json("lightpush_handled")
         self.patterns.append(
             PatternGroup(
                 "lightpush_handled",
@@ -68,8 +98,15 @@ class WakuTracer(MessageTracer):
         )
         return self
 
-    def with_filter_received_pattern_group(self) -> Self:
+    def with_filter_received_pattern_group(self, log_format: LogFormat = "TEXT") -> Self:
         """Edge node receiving a filter push from its service node."""
+        if log_format == "JSON":
+            return self._with_json_pattern(
+                "filter_received",
+                "received message push",
+                ["peerId", "msg_hash", "receivedTime"],
+                self._trace_filter_received_in_logs,
+            )
         self.patterns.append(
             PatternGroup(
                 "filter_received",
@@ -84,7 +121,22 @@ class WakuTracer(MessageTracer):
         )
         return self
 
-    def with_sent_pattern_group(self) -> Self:
+    def with_sent_pattern_group(self, log_format: LogFormat = "TEXT") -> Self:
+        if log_format == "JSON":
+            self._with_json_pattern(
+                "sent",
+                "sent relay message",
+                ["my_peer_id", "msg_hash", "to_peer_id", "sentTime"],
+                self._trace_sent_in_logs,
+                condition=f"NOT {MIXNET_SEND}",
+            )
+            return self._with_json_pattern(
+                "mix sent",
+                "sent relay message",
+                ["my_peer_id", "peer_id", "msg_hash", "sentTime"],
+                self._trace_mixnet_in_logs,
+                condition=MIXNET_SEND,
+            )
         sent_pattern_group = PatternGroup(
             name="sent",
             trace_pairs=[

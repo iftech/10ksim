@@ -33,6 +33,10 @@ def merge_logs_per_pattern(tracer: MessageTracer, files_logs) -> List:
 
 class FileReader(Reader):
     def __init__(self, folder: Path, tracer: MessageTracer, n_jobs: int):
+        if any(pair.regex is None for group in tracer.patterns for pair in group.trace_pairs):
+            raise ValueError(
+                "Structured log fields require VictoriaLogs. Use TEXT for local files."
+            )
         self._folder_path = folder
         self._tracer = tracer
         self._n_jobs = n_jobs
