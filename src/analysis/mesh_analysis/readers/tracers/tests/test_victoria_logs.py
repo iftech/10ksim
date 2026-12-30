@@ -9,10 +9,12 @@ import requests
 
 from src.analysis.mesh_analysis.analyzers.nimlibp2p_analyzer import Nimlibp2pAnalyzer
 from src.analysis.mesh_analysis.analyzers.waku.waku_analyzer import WakuAnalyzer
+from src.analysis.mesh_analysis.readers import victoria_reader
 from src.analysis.mesh_analysis.readers.builders.victoria_reader_builder import (
     VictoriaReaderBuilder,
 )
 from src.analysis.mesh_analysis.readers.file_reader import FileReader
+from src.analysis.mesh_analysis.readers.tracers.nimlibp2p_tracer import Nimlibp2pTracer
 from src.analysis.mesh_analysis.readers.tracers.waku_tracer import WakuTracer
 
 POD = "kubernetes.pod_name"
@@ -184,15 +186,56 @@ def test_structured_victoria_fields_are_unavailable_for_local_files(tmp_path):
         FileReader(tmp_path, tracer, n_jobs=1)
 
 
-@pytest.mark.parametrize("status, error", [(500, requests.HTTPError), (200, json.JSONDecodeError)])
-def test_reader_raises_on_a_failed_query_or_invalid_response(mocker, status, error):
-    mocker.patch(
-        "src.analysis.mesh_analysis.readers.victoria_reader.requests.post",
-        return_value=response(b"invalid response", status),
+@pytest.mark.parametrize(
+    "status, error, attempts",
+    [
+        (500, requests.HTTPError, victoria_reader.ATTEMPTS),
+        (400, requests.HTTPError, 1),
+        (200, ValueError, 1),
+    ],
+)
+def test_reader_retries_only_server_errors(mocker, status, error, attempts):
+    sleep = mocker.patch.object(victoria_reader.time, "sleep")
+    post = mocker.patch.object(
+        requests,
+        "post",
+        side_effect=[response(b"invalid response", status) for _ in range(attempts)],
     )
     tracer = WakuTracer().with_sent_pattern_group("JSON")
     reader = VictoriaReaderBuilder(
         tracer=tracer, kwargs={"url": "http://logs"}
     ).build_with_statefulset("relay-2", 0)
-    with pytest.raises(error):
+    with pytest.raises(error, match="Non-JSON line" if status == 200 else None):
         reader.get_dataframes()
+    assert post.call_count == attempts
+    assert sleep.call_count == attempts - 1
+
+
+@pytest.mark.parametrize("log_format", ["TEXT", "JSON"])
+def test_interrupted_stream_retries_without_duplicating_partial_results(mocker, log_format):
+    sleep = mocker.patch.object(victoria_reader.time, "sleep")
+    if log_format == "JSON":
+        record = {"log.msgId": "42", "log.timestamp": str(SENT)}
+    else:
+        record = {"_msg": f"Sent message msgId=42 timestamp={SENT}"}
+    line = json.dumps(META | record).encode()
+
+    def interrupted():
+        yield line
+        raise requests.Timeout()
+
+    first = response(b"")
+    mocker.patch.object(first, "iter_lines", side_effect=interrupted)
+    post = mocker.patch.object(requests, "post", side_effect=[first, response(line)])
+    tracer = Nimlibp2pTracer().with_sent_pattern_group(log_format).with_extra_fields([POD])
+    reader = VictoriaReaderBuilder(
+        tracer=tracer, kwargs={"url": "http://logs"}
+    ).build_with_statefulset("relay-2", 0)
+
+    (sent,) = reader.get_dataframes()["sent"]
+
+    assert sent["msgId"].tolist() == [42]
+    assert sent[POD].tolist() == [META[POD]]
+    assert post.call_count == 2
+    assert all(call.kwargs["timeout"] == victoria_reader.TIMEOUT_S for call in post.call_args_list)
+    sleep.assert_called_once_with(victoria_reader.RETRY_WAIT_S)
