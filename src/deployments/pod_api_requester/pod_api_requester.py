@@ -40,6 +40,11 @@ class PodApiRequesterError(PodApiError):
     but pod-api-requester returned an error.
     """
 
+    def __init__(self, message, *, status_code: Optional[int] = None, detail=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.detail = detail
+
 
 class PodApiResponseError(PodApiError):
     """
@@ -90,6 +95,15 @@ def wrap_arg(arg: Union[Target, Endpoint, str]) -> dict:
     return {"kind": kind, "value": arg}
 
 
+def redact_payloads(obj):
+    """Copy `obj` with every "payload" value replaced, so logs stay readable."""
+    if isinstance(obj, dict):
+        return {k: "<redacted>" if k == "payload" else redact_payloads(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact_payloads(item) for item in obj]
+    return obj
+
+
 async def request(
     # TODO: Consider passing in publisher k8s object and extract namespace, service_name, and app from there.
     namespace: str,
@@ -117,11 +131,20 @@ class PodResponse(BaseModel):
     headers: Optional[Dict[str, str]] = None
 
 
-async def post_async(url, data):
+REQUEST_TIMEOUT_S = 30
+"""Cap on one pod-api-requester call.
+
+aiohttp's default is 300s and its connector pool holds 100 sockets, so requests to pods
+that are gone hold their slots long enough to starve a publish loop rather than failing.
+"""
+
+
+async def post_async(url, data, timeout_s: float = REQUEST_TIMEOUT_S):
     """Execute an async POST request.
 
     :param data: JSON data for the request."""
-    async with aiohttp.ClientSession() as session:
+    timeout = aiohttp.ClientTimeout(total=timeout_s)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(url, json=data) as response:
             text = await response.text()
             return PodResponse(
@@ -170,6 +193,13 @@ def _get_api_requester_info(
     return target_ip, node_port
 
 
+def requester_address(namespace: str) -> Tuple[str, int]:
+    """Node IP and NodePort of the default pod-api-requester."""
+    return _get_api_requester_info(
+        namespace=namespace, service_name=_DEFAULTS["service_name"], app=_DEFAULTS["app"]
+    )
+
+
 async def pod_api_request(
     namespace: str,
     service_name: str,
@@ -178,8 +208,11 @@ async def pod_api_request(
     data: dict,
     *,
     publisher_pod: str | NonNegativeInt = 0,
+    requester: Optional[Tuple[str, int]] = None,
+    timeout_s: float = REQUEST_TIMEOUT_S,
 ) -> dict:
-    target_ip, node_port = _get_api_requester_info(
+    target_ip, node_port = requester or await asyncio.to_thread(
+        _get_api_requester_info,
         namespace=namespace,
         service_name=service_name,
         app=app,
@@ -188,10 +221,12 @@ async def pod_api_request(
 
     url = url_template.format(target_ip=target_ip, node_port=node_port)
 
-    logger.info(f"publishing message. url: `{url}` data: `{data}`")
+    logger.info(f"publishing message. url: `{url}` data: `{redact_payloads(data)}`")
     try:
-        response = await post_async(url, data)
+        response = await post_async(url, data, timeout_s=timeout_s)
         response_obj = json.loads(response.text)
+    except asyncio.TimeoutError as e:
+        raise PodApiClientError(f"pod-api-requester did not answer within {timeout_s}s.") from e
     except aiohttp.ClientError as e:
         raise PodApiClientError("Failed to make the request to pod-api-requester.") from e
     except json.JSONDecodeError as e:
@@ -199,13 +234,18 @@ async def pod_api_request(
         raise PodApiRequesterError("Deserialization failed for pod-api-requester response.")
 
     if response.status_code != 200:
-        err = response_obj["detail"]
+        detail = response_obj.get("detail", response_obj)
+        err = detail
         if isinstance(err, (list, tuple)):
             err = "\n".join([str(e).replace("\\n", "\n") for e in err])
         else:
             err = str(err).replace("\\n", "\n")
         logger.error(err)
-        raise PodApiRequesterError(response)
+        raise PodApiRequesterError(
+            f"pod-api-requester returned HTTP {response.status_code}: {err}",
+            status_code=response.status_code,
+            detail=detail,
+        )
 
     try:
         targ_pod_response = response_obj["response"]
@@ -231,7 +271,7 @@ async def pod_api_request(
             pass
         raise PodApiHttpError(err)
 
-    logger.info(f"Response: `{response_obj}`")
+    logger.info(f"Response: `{redact_payloads(response_obj)}`")
     return response_obj
 
 

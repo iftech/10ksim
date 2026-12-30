@@ -1,3 +1,4 @@
+from itertools import islice
 from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
@@ -9,6 +10,23 @@ from dst_dashboard.config.data_structures import ExperimentConfig
 from dst_dashboard.storage.db import DSTDatabase
 
 router = APIRouter(prefix="/experiments", tags=["experiments"])
+MAX_THUMBNAIL_CANDIDATES = 4
+
+
+def missing_datasets(db: DSTDatabase, experiment: ExperimentConfig) -> List[str]:
+    """Datasets of `experiment` with no stored rows."""
+    return [
+        d.name
+        for d in experiment.datasets
+        if not (db.get_dataset_metadata(experiment.id, d.name) or {}).get("row_count")
+    ]
+
+
+def retry_detail(experiment_id: str, missing: List[str]) -> str:
+    return (
+        f"No rows fetched for datasets {missing}; "
+        f"POST /admin/experiments/{experiment_id}/reprocess fetches them again"
+    )
 
 
 @router.get("/families")
@@ -40,6 +58,7 @@ def list_families(request: Request) -> Dict[str, Any]:
             {
                 "id": experiment.id,
                 "title": experiment.title,
+                "display_title": experiment.display_title,
                 "panel_count": len(experiment.panels),
                 "dataset_count": len(experiment.datasets),
                 "metadata": experiment.metadata,
@@ -93,6 +112,24 @@ def get_experiment(experiment_id: str, request: Request):
     return ExperimentConfig(**experiment_data)
 
 
+@router.get("/{experiment_id}/thumbnail")
+def get_thumbnail(experiment_id: str) -> Dict[str, Any]:
+    """Return one stored chart for a homepage card, in panel configuration order."""
+    db = DSTDatabase()
+    data = db.get_experiment(experiment_id)
+    if not data or not data.get("publish"):
+        raise HTTPException(status_code=404, detail="Experiment not found")
+
+    experiment = ExperimentConfig(**data)
+    charts = (p for p in experiment.panels if p.publish and p.type != "table")
+    # Bound GridFS reads when a run is still processing or has missing panels.
+    for panel in islice(charts, MAX_THUMBNAIL_CANDIDATES):
+        option = db.get_panel_data(experiment_id, panel.name)
+        if option and option.get("series"):
+            return {"option": option}
+    return {"option": None}
+
+
 @router.post("", response_model=ExperimentConfig, status_code=201)
 def create_experiment(
     experiment: ExperimentConfig, request: Request, _: None = Depends(require_admin_token)
@@ -117,15 +154,16 @@ def create_experiment(
 
     # Process the experiment (fetch datasets, generate panels)
     processor = get_processor(request)
-    success = processor.process_experiment(experiment)
-
-    if not success:
-        # Rollback - delete from DB if processing failed
+    try:
+        processor.process_experiment(experiment)
+        empty = missing_datasets(db, experiment)
+        if empty:
+            raise HTTPException(
+                status_code=502, detail=f"No rows fetched for datasets {empty}; nothing was stored"
+            )
+    except Exception:
         db.delete_experiment(experiment.id)
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to process experiment. Check that all datasets and datasources are valid.",
-        )
+        raise
 
     return experiment
 
@@ -180,16 +218,10 @@ def update_experiment(
 
     # Reprocess if configuration changed
     if needs_reprocessing:
-        processor = get_processor(request)
-        success = processor.process_experiment(experiment)
-
-        if not success:
-            # Rollback - restore old experiment
-            db.store_experiment(existing.model_dump())
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to reprocess experiment. Rolled back to previous configuration.",
-            )
+        get_processor(request).process_experiment(experiment)
+        missing = missing_datasets(db, experiment)
+        if missing:
+            raise HTTPException(status_code=502, detail=retry_detail(experiment_id, missing))
 
     return experiment
 

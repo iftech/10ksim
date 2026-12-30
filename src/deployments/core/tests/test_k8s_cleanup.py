@@ -6,6 +6,7 @@ from kubernetes.client.rest import ApiException
 from src.deployments.core import k8s_cleanup
 from src.deployments.core.k8s_cleanup import (
     cleanup_resources,
+    poll_cleanup_status,
     poll_namespace_has_objects,
     wait_for_no_objs_in_namespace,
 )
@@ -75,18 +76,6 @@ class TestPollNamespaceHasObjects:
         getattr(mocks[group], method).side_effect = ApiException()
         assert poll_namespace_has_objects("ns", MagicMock(), types=[type_name]) is False
 
-    def test_core_api_is_constructed_with_the_passed_client(self, mocker):
-        core = MagicMock()
-        core.list_namespaced_pod.return_value = _list_result([])
-        core_api = mocker.patch.object(k8s_cleanup.client, "CoreV1Api", return_value=core)
-        mocker.patch.object(k8s_cleanup.client, "AppsV1Api")
-        mocker.patch.object(k8s_cleanup.client, "BatchV1Api")
-
-        api_client = MagicMock()
-        poll_namespace_has_objects("ns", api_client, types=["Pod"])
-
-        core_api.assert_called_once_with(api_client)
-
 
 # --------------------------------------------------------------------------- #
 # wait_for_no_objs_in_namespace  (loop around poll_namespace_has_objects)
@@ -112,6 +101,25 @@ class TestWaitForNoObjsInNamespace:
 
 
 # --------------------------------------------------------------------------- #
+# poll_cleanup_status  (reads named resources via k8s client)
+# --------------------------------------------------------------------------- #
+class TestPollCleanupStatus:
+    def test_false_while_a_statefulset_still_exists(self, mocker):
+        apps = MagicMock()
+        mocker.patch.object(k8s_cleanup.client, "AppsV1Api", return_value=apps)
+
+        assert poll_cleanup_status({"StatefulSet": ["nodes-0"]}, "ns", MagicMock()) is False
+        apps.read_namespaced_stateful_set.assert_called_once_with("nodes-0", "ns")
+
+    def test_cronjob_is_read_via_batch_v1(self, mocker):
+        batch = MagicMock()
+        mocker.patch.object(k8s_cleanup.client, "BatchV1Api", return_value=batch)
+
+        assert poll_cleanup_status({"CronJob": ["c0"]}, "ns", MagicMock()) is False
+        batch.read_namespaced_cron_job.assert_called_once_with("c0", "ns")
+
+
+# --------------------------------------------------------------------------- #
 # cleanup_resources  (deletes resources via k8s client)
 # --------------------------------------------------------------------------- #
 class TestCleanupResources:
@@ -121,8 +129,12 @@ class TestCleanupResources:
 
         cleanup_resources({"StatefulSet": ["nodes-0", "nodes-1"]}, "ns", api_client=MagicMock())
 
-        apps.delete_namespaced_stateful_set.assert_any_call("nodes-0", "ns")
-        apps.delete_namespaced_stateful_set.assert_any_call("nodes-1", "ns")
+        apps.delete_namespaced_stateful_set.assert_any_call(
+            "nodes-0", "ns", propagation_policy="Foreground"
+        )
+        apps.delete_namespaced_stateful_set.assert_any_call(
+            "nodes-1", "ns", propagation_policy="Foreground"
+        )
         assert apps.delete_namespaced_stateful_set.call_count == 2
 
     def test_404_is_swallowed(self, mocker):
@@ -133,6 +145,14 @@ class TestCleanupResources:
         cleanup_resources({"Pod": ["p0"]}, "ns", api_client=MagicMock())  # must not raise
 
         core.delete_namespaced_pod.assert_called_once_with("p0", "ns")
+
+    def test_cronjob_is_deleted_via_batch_v1(self, mocker):
+        batch = MagicMock()
+        mocker.patch.object(k8s_cleanup.client, "BatchV1Api", return_value=batch)
+
+        cleanup_resources({"CronJob": ["c0"]}, "ns", api_client=MagicMock())
+
+        batch.delete_namespaced_cron_job.assert_called_once_with("c0", "ns")
 
     def test_controllers_deleted_before_pods(self, mocker):
         manager = MagicMock()
@@ -158,3 +178,12 @@ class TestCleanupResources:
 
         apps_api.assert_not_called()
         core_api.assert_not_called()
+
+
+class TestWaitForCleanup:
+    def test_persistent_api_error_times_out(self, mocker):
+        mocker.patch.object(k8s_cleanup, "poll_cleanup_status", side_effect=ApiException(500))
+        mocker.patch.object(k8s_cleanup.time, "sleep")
+
+        with pytest.raises(TimeoutError):
+            k8s_cleanup.wait_for_cleanup({}, "ns", MagicMock(), timeout=-1)

@@ -115,7 +115,7 @@ def cleanup_resources(
             name, namespace
         ),
         "StatefulSet": lambda name: client.AppsV1Api(api_client).delete_namespaced_stateful_set(
-            name, namespace
+            name, namespace, propagation_policy="Foreground"
         ),
         "DaemonSet": lambda name: client.AppsV1Api(api_client).delete_namespaced_daemon_set(
             name, namespace
@@ -131,7 +131,7 @@ def cleanup_resources(
             namespace,
             body=client.V1DeleteOptions(propagation_policy="Foreground"),
         ),
-        "CronJob": lambda name: client.BatchV1beta1Api(api_client).delete_namespaced_cron_job(
+        "CronJob": lambda name: client.BatchV1Api(api_client).delete_namespaced_cron_job(
             name, namespace
         ),
         "Pod": lambda name: client.CoreV1Api(api_client).delete_namespaced_pod(name, namespace),
@@ -203,7 +203,7 @@ def poll_cleanup_status(
             api_client
         ).read_namespaced_replication_controller(name, namespace),
         "Job": lambda name: client.BatchV1Api(api_client).read_namespaced_job(name, namespace),
-        "CronJob": lambda name: client.BatchV1beta1Api(api_client).read_namespaced_cron_job(
+        "CronJob": lambda name: client.BatchV1Api(api_client).read_namespaced_cron_job(
             name, namespace
         ),
         "Pod": lambda name: client.CoreV1Api(api_client).read_namespaced_pod(name, namespace),
@@ -225,7 +225,7 @@ def poll_cleanup_status(
     }
 
     for kind, names in resources.items():
-        reader = map.get(kind.lower())
+        reader = map.get(kind)
         if not reader:
             continue
         for name in names:
@@ -259,10 +259,9 @@ def wait_for_cleanup(
             cleaned_up = poll_cleanup_status(resources, namespace, api_client)
         except ApiException as e:
             logger.warning(f"Error polling cleanup status: {e}")
-            time.sleep(polling_interval)
-            continue
-
-        logger.info(f"Cleanup status: {'complete' if cleaned_up else 'incomplete'}.")
+            cleaned_up = False
+        else:
+            logger.info(f"Cleanup status: {'complete' if cleaned_up else 'incomplete'}.")
 
         if cleaned_up:
             logger.info(f"All specified resources cleaned up in namespace `{namespace}`.")
