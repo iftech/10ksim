@@ -10,6 +10,7 @@ import requests
 from result import Err, Ok, Result
 
 # Project Imports
+from src.analysis.cache import AnalysisCache
 from src.analysis.mesh_analysis.readers.reader import Reader
 from src.analysis.mesh_analysis.readers.tracers.message_tracer import MessageTracer
 
@@ -76,7 +77,18 @@ class VictoriaReader(Reader):
                     logger.warning("Skipping VictoriaLogs record missing field %s", e)
         return logs
 
-    def make_queries(self) -> List[List[Tuple]]:
+    def make_queries(self, *, cache: AnalysisCache | None = None) -> List[List[Tuple]]:
+        if cache is None:
+            return self._match_queries()
+        key = (self._config_query, self._tracer.cache_key())
+        rows = cache.load("victoria-logs", key)
+        if rows is None:
+            rows = self._match_queries()
+            if any(matches for group in rows for matches in group):
+                cache.store("victoria-logs", key, rows)
+        return rows
+
+    def _match_queries(self) -> List[List[Tuple]]:
         """
         This function returns a list of lists, structured hierarchically as follows:
         - The outer list corresponds to the pattern groups.
@@ -117,8 +129,10 @@ class VictoriaReader(Reader):
 
         return results
 
-    def get_dataframes(self) -> Dict[str, List[pd.DataFrame]]:
-        results = self.make_queries()
+    def get_dataframes(
+        self, *, cache: AnalysisCache | None = None
+    ) -> Dict[str, List[pd.DataFrame]]:
+        results = self.make_queries(cache=cache)
         dfs = self._tracer.trace(results)
 
         return dfs

@@ -8,6 +8,7 @@ from typing import Dict, List
 import pandas as pd
 
 # Project Imports
+from src.analysis.cache import AnalysisCache
 from src.analysis.mesh_analysis.readers.reader import Reader
 from src.analysis.mesh_analysis.readers.tracers.message_tracer import MessageTracer
 from src.analysis.utils import file_utils
@@ -41,14 +42,24 @@ class FileReader(Reader):
         self._tracer = tracer
         self._n_jobs = n_jobs
 
-    def get_dataframes(self) -> List[Dict[str, List[pd.DataFrame]]]:
+    def get_dataframes(
+        self, *, cache: AnalysisCache | None = None, source: dict | None = None
+    ) -> List[Dict[str, List[pd.DataFrame]]]:
         logger.info(f"Reading {self._folder_path}")
         files_result = file_utils.get_files_from_folder_path(self._folder_path, extension="*.log")
 
         if files_result.is_err():
             raise OSError(f"Could not read {self._folder_path}: {files_result.err_value}")
 
-        parsed_logs = self._read_files(files_result.ok_value)
+        if cache:
+            key = (source, self._tracer.cache_key())
+            parsed_logs = cache.load("local", key)
+        else:
+            parsed_logs = None
+        if parsed_logs is None:
+            parsed_logs = self._read_files(files_result.ok_value)
+            if cache:
+                cache.store("local", key, parsed_logs)
         logger.info(f"Tracing {self._folder_path}")
 
         dfs = [self._tracer.trace(logs) for logs in parsed_logs]

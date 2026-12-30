@@ -10,6 +10,7 @@ import seaborn as sns
 from pydantic import BaseModel
 
 # Project Imports
+from src.analysis.cache import AnalysisCache, current_cache, using_cache
 from src.analysis.mesh_analysis.analyzers.data_puller import DataPuller
 from src.analysis.utils import path_utils
 
@@ -62,9 +63,18 @@ class Analyzer(BaseModel):
     _analysis_steps: List[AnalysisStep] = []
     data_puller: Optional[DataPuller] = None
     dump_analysis_dir: Optional[Path] = None
+    enable_cache: bool = False
+    refresh_cache: bool = False
 
     def run(self) -> List[AnalysisResult]:
         self._set_up_paths()
+        cache = current_cache.get()
+        if (self.enable_cache or self.refresh_cache) and self.dump_analysis_dir is not None:
+            cache = AnalysisCache(self.dump_analysis_dir / ".cache", self.refresh_cache)
+        with using_cache(cache):
+            return self._run_steps()
+
+    def _run_steps(self) -> List[AnalysisResult]:
         results = []
         for analysis in self._analysis_steps:
             result = analysis.run()

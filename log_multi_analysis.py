@@ -11,6 +11,7 @@ from typing import Any, Iterator, Optional, Self
 
 from pydantic import BaseModel
 
+from src.analysis.cache import add_cache_arguments
 from src.analysis.mesh_analysis.analyzers.connmanager_analyzer import ConnManagerAnalyzer
 from src.analysis.mesh_analysis.analyzers.waku.waku_analyzer import WakuAnalyzer
 from src.analysis.utils.file_utils import extract_exps, get_folders
@@ -110,7 +111,9 @@ def get_analyzer(metadata) -> Analyzer:
     return get_analyzer_for_dev_testing(metadata)
 
 
-async def process_experiment(exp: dict) -> dict:
+async def process_experiment(
+    exp: dict, *, enable_cache: bool = False, refresh_cache: bool = False
+) -> dict:
     exp_name = exp["stack"]["name"]
     base_data_path = Path("local_data/simulations_data/")
     log_path = base_data_path / exp_name / "out.log"
@@ -121,6 +124,8 @@ async def process_experiment(exp: dict) -> dict:
         logger.info(f"Processing experiment: {exp_name}\n")
         exp["stack"] = StackGen().vaclab().with_experiment(exp).build()
         new_analyzer = get_analyzer(exp)
+        new_analyzer.enable_cache = enable_cache
+        new_analyzer.refresh_cache = refresh_cache
         results_dict["results"] = new_analyzer.run()
 
     return results_dict
@@ -255,6 +260,7 @@ def parse_args() -> argparse.Namespace:
         help="Set the log level: -v (warnings), -vv (info), -vvv (debug) -vvvv (most verbose)",
     )
 
+    add_cache_arguments(parser)
     return parser.parse_args()
 
 
@@ -274,7 +280,9 @@ async def main():
     ]
     for exp in experiments:
         try:
-            results = await process_experiment(exp)
+            results = await process_experiment(
+                exp, enable_cache=args.cache, refresh_cache=args.refresh_cache
+            )
             all_results.append(results)
             passed = True
             for item in results["results"]:

@@ -11,6 +11,7 @@ from typing import List, Optional
 
 import requests
 
+from src.analysis.cache import checksum, current_cache, file_source, using_cache
 from src.analysis.metrics.libp2p import gossipsub_summary
 from src.analysis.metrics.libp2p.scrape import Nimlibp2pScrapeBuilder
 from src.analysis.metrics.scrapper import Scrapper
@@ -249,28 +250,53 @@ def scrape_run_metrics(
     it, dumping the same per-metric CSVs as k8s under `<run_dir>/metrics/`."""
     hosts = hosts_dir_for_run(run_dir)
     dump_location = run_dir / "metrics"
-    with EphemeralVictoriaMetrics() as vm:
-        info = import_shadow_metrics(
-            hosts_dir=hosts, vm_url=vm.url, namespace=namespace, interval_s=interval_s
+    config = (
+        Nimlibp2pScrapeBuilder(
+            namespace=namespace,
+            name=run_dir.name,
+            dump_location=dump_location,
+            rate_interval=rate_interval,
+            step=step,
         )
-        start_epoch, end_epoch = settled_window(info)
-        start_dt = datetime.fromtimestamp(start_epoch, tz=timezone.utc)
-        end_dt = datetime.fromtimestamp(end_epoch, tz=timezone.utc)
-        config = (
-            Nimlibp2pScrapeBuilder(
-                namespace=namespace,
-                dump_location=dump_location,
-                rate_interval=rate_interval,
-                step=step,
+        .with_libp2p_metrics()
+        .with_gossipsub_detail_metrics()
+        .build()
+    )
+    cache = current_cache.get()
+    source = file_source(hosts, "*/metrics_*.txt") if cache else None
+    key = (source, namespace, interval_s, config.model_dump(), STABLE_START_SHIFT, STABLE_END_SHIFT)
+
+    def outputs():
+        return [
+            checksum(dump_location / metric.folder_name / f"{config.name}.csv")
+            for metric in config.metrics_to_scrape
+        ]
+
+    saved = cache.load("shadow-metrics", key) if source else None
+    try:
+        reuse = saved is not None and saved == outputs()
+    except OSError:
+        reuse = False
+    if reuse:
+        logger.info("Reusing Shadow metric CSVs under %s", dump_location)
+    else:
+        # Shadow assigns new scrape timestamps on each import. Reuse complete CSVs
+        # rather than caching time-dependent queries to the temporary database.
+        with using_cache(None), EphemeralVictoriaMetrics() as vm:
+            info = import_shadow_metrics(
+                hosts_dir=hosts, vm_url=vm.url, namespace=namespace, interval_s=interval_s
             )
-            .with_interval(start_dt, end_dt, run_dir.name)
-            .with_libp2p_metrics()
-            .with_gossipsub_detail_metrics()
-            .build()
-        )
-        config.url = f"{vm.url}/api/v1/"
-        Scrapper(config=config).query_and_dump_metrics()
-    logger.info(f"Dumped Shadow metrics CSVs under {dump_location}/")
+            start_epoch, end_epoch = settled_window(info)
+            config.start = datetime.fromtimestamp(start_epoch, tz=timezone.utc)
+            config.end = datetime.fromtimestamp(end_epoch, tz=timezone.utc)
+            config.url = f"{vm.url}/api/v1/"
+            complete = Scrapper(config=config).query_and_dump_metrics()
+        if source and complete:
+            try:
+                cache.store("shadow-metrics", key, outputs())
+            except OSError as error:
+                logger.warning("Cannot verify Shadow metric CSVs: %s", error)
+        logger.info(f"Dumped Shadow metrics CSVs under {dump_location}/")
 
     # The gossipsub control/efficiency counters are the reason to run Shadow deterministically;
     # log the per-node medians so they show up next to delivery in the run output.
