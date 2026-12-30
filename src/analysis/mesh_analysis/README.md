@@ -50,6 +50,28 @@ The default `TEXT` mode parses `_msg` and also works with local log files.
 JSON mode reads the structured fields directly. A record missing a required
 field is skipped with a warning.
 
+## Reuse reliability summaries
+
+For repeated checks of a completed run, set `enable_cache=True` on
+`Nimlibp2pAnalyzer` or `WakuAnalyzer`. Caching is off by default.
+
+```python
+analyzer = Nimlibp2pAnalyzer(dump_analysis_dir="run/analysis_data", enable_cache=True)
+analyzer.with_data_puller(DataPuller().with_local("run/logs"))
+results = analyzer.with_reliability_check(["pod"], [10], 10, 100).run()
+```
+
+The first cached run writes `summary/reliability-cache.json` alongside
+`received.csv` and `sent.csv`. Later runs verify both files and rerun the
+reliability check, so you can change the expected counts. Missing, damaged
+or older summaries without cache metadata are rebuilt.
+
+Use one output directory per run. Local changes are detected by log file
+name, size and modification time. VictoriaLogs queries need both `start_time`
+and `end_time`. If logs arrive late for the same time window, remove
+`reliability-cache.json` to refresh the summaries. Other checks, such as
+counting nodes, still query the source.
+
 ## Expand
 
 If you plan to add any functionality to this, in order to maintain the code decoupled, the responsibilities are:
