@@ -681,6 +681,30 @@ class TestTransformToBar:
         assert option["xAxis"]["data"] == ["9", "7", "3"]
         assert option["series"][0]["data"] == [3, 2, 1]
 
+    def test_a_group_only_in_the_other_dataset_gets_a_bar_at_zero(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            panel_type="bar",
+            transform=PanelTransform(
+                groupBy="msgId", value="pod", orderBy="sentAt", groupsOrderBy="timestamp"
+            ),
+        )
+        received = [
+            {"msgId": 7, "pod": "a", "sentAt": "2026-11-19T09:00:01"},
+            {"msgId": 7, "pod": "b", "sentAt": "2026-11-19T09:00:01"},
+            {"msgId": 3, "pod": "a", "sentAt": "2026-11-19T09:00:03"},
+        ]
+        sent = [
+            {"msgId": 7, "timestamp": "2026-11-19T09:00:01"},
+            {"msgId": 9, "timestamp": "2026-11-19T09:00:02"},
+            {"msgId": 3, "timestamp": "2026-11-19T09:00:03"},
+        ]
+
+        option = processor._transform_to_bar(received, panel_config, sent)
+
+        assert option["xAxis"]["data"] == ["7", "9", "3"]
+        assert option["series"][0]["data"] == [2, 0, 1]
+
 
 class TestTransformToBand:
     def test_rate_per_series_drops_counter_resets(self):

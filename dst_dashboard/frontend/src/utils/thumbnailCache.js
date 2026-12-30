@@ -1,15 +1,15 @@
-// Module-scoped (persists for the SPA session) cache of each experiment's
-// fetched-but-not-yet-themed panel options. HomePage fully remounts on every
-// route change (PageTransition keys the page tree by pathname), which would
-// otherwise re-fetch and rebuild every thumbnail's chart data each time the
-// user navigates back to Home. Theming is left out of the cache since it's a
-// cheap, theme-reactive derivation (see ExperimentThumbnail's useMemo).
-const cache = new Map();
+// Home remounts on navigation. Keep up to one page of successful, unthemed
+// previews in memory because individual charts can contain large datasets.
+const MAX_THUMBNAILS = 6;
+const thumbnails = new Map();
 
-export function getCachedRawOptions(experimentId) {
-    return cache.get(experimentId);
+export function getCachedThumbnail(experimentId) {
+    return thumbnails.get(experimentId);
 }
 
-export function setCachedRawOptions(experimentId, rawOptions) {
-    cache.set(experimentId, rawOptions);
+export function cacheThumbnail(experimentId, option) {
+    thumbnails.set(experimentId, option);
+    if (thumbnails.size > MAX_THUMBNAILS) {
+        thumbnails.delete(thumbnails.keys().next().value);
+    }
 }

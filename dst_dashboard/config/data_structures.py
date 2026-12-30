@@ -69,6 +69,8 @@ class PanelTransform(BaseModel):
     firstN: Optional[int] = None  # First N items (no sorting)
     filter: Optional[Dict[str, str]] = None  # Keep rows whose field matches each regex
     orderBy: Optional[str] = None  # Bar: groups ordered by this field's smallest value
+    groupsFrom: Optional[str] = None  # Bar: dataset whose other groups get a bar at 0
+    groupsOrderBy: Optional[str] = None  # Bar: that dataset's field to order them by
     rate: bool = False  # Band: per-second rate of a counter, per series
 
 
@@ -111,6 +113,7 @@ class ExperimentConfig(BaseModel):
     github_pr: Optional[str] = None  # Pull request URL
     docker_image: Optional[str] = None  # Docker image reference
     date: Optional[str] = None  # ISO date string (YYYY-MM-DD)
+    processing: bool = False  # True while its datasets and panels are being fetched
 
 
 class DashboardFullConfig(BaseModel):

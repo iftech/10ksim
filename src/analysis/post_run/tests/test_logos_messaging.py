@@ -46,6 +46,20 @@ def test_parse_send_lines():
     assert parse_send_line(failed)[:3] == ("failed", "77aa", "0x9b01")
 
 
+def test_sends_match_by_message_hash_from_v0_41():
+    propagated = (
+        "INF 2026-11-24 00:10:14.032+00:00 Message successfully propagated            "
+        'topics="send service" tid=8 file=send_service.nim:403 msgHash=0x61df'
+    )
+    line = parse_send_line(propagated)
+    sends = [{"event": "send", "index": 0, "node": "relay-0-0", "messageHash": "0x61df"}]
+
+    assert line[:3] == ("propagated", "0x61df", "0x61df")
+    result = send_outcomes(sends, [("relay-0-0", *line)])
+    assert result["propagated"] == 1
+    assert result["messages"] == {"0x61df": "relay-0-0"}
+
+
 def test_send_outcomes_count_sends_without_a_reply_per_node():
     sends = [
         send(0, "relay-0-0", "r1"),
