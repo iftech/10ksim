@@ -1,15 +1,16 @@
 import logging
 import traceback
 from pathlib import Path
-from typing import Dict, Iterable, List, Literal, Optional, Self
+from typing import Dict, Iterable, List, Optional, Self
 
 import pandas as pd
 import seaborn as sns
 from pydantic import BaseModel, NonNegativeInt
-from result import Err, Ok, Result
+from result import Err, Ok
 
 # Project Imports
 from src.analysis.mesh_analysis.analyzers.analyzer import AnalysisResult, Analyzer, OnFail
+from src.analysis.mesh_analysis.analyzers.reliability_cache import ReliabilityCache, summary_paths
 from src.analysis.mesh_analysis.readers.tracers.message_tracer import LogFormat, MessageTracer
 from src.analysis.mesh_analysis.readers.tracers.nimlibp2p_tracer import Nimlibp2pTracer
 from src.analysis.utils import file_utils, path_utils
@@ -210,32 +211,21 @@ class Nimlibp2pAnalyzer(Analyzer):
         has_shards: bool,
         peer_identifier: str,
     ) -> MessageReliabilityResult:
-        dfs = None
-        if self.enable_cache:
-            received = Path(self._get_dump_path("received"))
-            sent = Path(self._get_dump_path("sent"))
-            if received.exists() and sent.exists():
-                dfs = [pd.read_csv(received), pd.read_csv(sent)]
-                columns = [self.msg_hash_key, "timestamp"]
-                if has_shards:
-                    columns = ["shard"] + columns
-                for df in dfs:
-                    df.set_index(columns, inplace=True)
-                    df.sort_index(inplace=True)
+        cache = self._reliability_cache(stateful_sets, nodes_per_ss, has_shards, peer_identifier)
+        dfs = cache.load() if cache else None
         if dfs is None:
-            dfs = self.data_puller.get_all_node_dataframes(tracer, stateful_sets, nodes_per_ss)
-            # Strip suffix for local read.
-            for dfs_dicts in dfs:
-                for _key, df_list in dfs_dicts.items():
-                    for df in df_list:
-                        df["kubernetes.pod_name"] = df["kubernetes.pod_name"].str.removesuffix(
-                            ".log"
-                        )
-            dfs = self._merge_dfs(dfs, has_shards)
+            nodes = self.data_puller.get_all_node_dataframes(tracer, stateful_sets, nodes_per_ss)
+            pod = "kubernetes.pod_name"
+            for groups in nodes:
+                for frames in groups.values():
+                    for frame in frames:
+                        frame[pod] = frame[pod].str.removesuffix(".log")
+            dfs = self._merge_dfs(nodes, has_shards)
             self.adjust_dfs(dfs)
-            result = self._dump_dfs(dfs)
-            if result.is_err():
-                logger.warning(f"Issue dumping message summary. {result.err_value}")
+            if self._dump_analysis_path is not None:
+                self._dump_dfs(dfs, cache)
+        elif "delayMs" in dfs[0]:
+            Nimlibp2pTracer._warn_about_negative_delays(dfs[0])
 
         reliability_results = self._has_message_reliability_issues(
             "shard" if has_shards else None,
@@ -246,7 +236,7 @@ class Nimlibp2pAnalyzer(Analyzer):
             self._dump_analysis_path,
         )
 
-        if reliability_results.missing_messages:
+        if reliability_results.missing_messages and self._dump_analysis_path is not None:
             logger.info("Dumping logs from nodes with issues")
             pod_names = {
                 node.name for msg in reliability_results.missing_messages for node in msg.nodes
@@ -282,27 +272,50 @@ class Nimlibp2pAnalyzer(Analyzer):
                 df["receiver_peer_id"] == unknown_key, "kubernetes.pod_name"
             ].map(pod_to_peer_map)
 
-    def _get_dump_path(self, data_type: Literal["received", "sent"]):
-        return self._dump_analysis_path / "summary" / f"{data_type}.csv"
+    def _index_columns(self, has_shards: bool) -> List[str]:
+        return (["shard"] if has_shards else []) + [self.msg_hash_key, "timestamp"]
 
-    def _dump_dfs(self, dfs: List[pd.DataFrame]) -> Result:
-        received = dfs[0].reset_index()
-        received = received.astype(str)
-        logger.info("Dumping received information")
-        result = file_utils.dump_df_as_csv(received, self._get_dump_path("received"), False)
-        if result.is_err():
-            logger.warning(result.err_value)
-            return Err(result.err_value)
+    def _reliability_cache(
+        self,
+        stateful_sets: List[str],
+        nodes_per_ss: List[int],
+        has_shards: bool,
+        peer_identifier: str,
+    ) -> Optional[ReliabilityCache]:
+        if not self.enable_cache or self._dump_analysis_path is None:
+            return None
+        try:
+            source = self.data_puller.cache_source()
+        except OSError as error:
+            logger.warning("Cannot identify local logs for caching: %s", error)
+            return None
+        if source is None:
+            return None
+        inputs = {
+            "source": source,
+            "analyzer": type(self).__name__,
+            "format": self.log_format,
+            "stateful_sets": stateful_sets,
+            "nodes_per_ss": nodes_per_ss,
+            "peer": peer_identifier,
+        }
+        return ReliabilityCache(
+            self._dump_analysis_path / "summary", inputs, self._index_columns(has_shards)
+        )
 
-        sent = dfs[1].reset_index()
-        sent = sent.astype(str)
-        logger.info("Dumping sent information")
-        result = file_utils.dump_df_as_csv(sent, self._get_dump_path("sent"), False)
-        if result.is_err():
-            logger.warning(result.err_value)
-            return Err(result.err_value)
-
-        return Ok(None)
+    def _dump_dfs(self, dfs: List[pd.DataFrame], cache: Optional[ReliabilityCache] = None):
+        paths = summary_paths(self._dump_analysis_path / "summary")
+        for frame, path in zip(dfs, paths, strict=True):
+            try:
+                result = file_utils.dump_df_as_csv(frame.reset_index().astype(str), path, False)
+            except OSError as error:
+                logger.warning("Could not write %s: %s", path, error)
+                return
+            if result.is_err():
+                logger.warning("Issue dumping message summary: %s", result.err_value)
+                return
+        if cache:
+            cache.record()
 
     def _merge_dfs(
         self, dfs: List[Dict[str, List[pd.DataFrame]]], has_shard: bool
@@ -312,13 +325,11 @@ class Nimlibp2pAnalyzer(Analyzer):
         def merge(names: tuple[str, ...]) -> pd.DataFrame:
             parts = [frame for node in dfs for name in names for frame in node.get(name, [])]
             merged = pd.concat(parts, ignore_index=True)
-            columns = [self.msg_hash_key, "timestamp"]
             if has_shard:
                 merged["shard"] = (
                     merged["kubernetes.pod_name"].str.extract(r".*-(\d+)-").astype(int)
                 )
-                columns.insert(0, "shard")
-            return merged.set_index(columns).sort_index()
+            return merged.set_index(self._index_columns(has_shard)).sort_index()
 
         return [
             merge(
@@ -334,7 +345,7 @@ class Nimlibp2pAnalyzer(Analyzer):
         peer_identifier: str,
         received_df: pd.DataFrame,
         sent_df: pd.DataFrame,
-        issue_dump_location: Path,
+        issue_dump_location: Optional[Path],
     ) -> MessageReliabilityResult:
         num_peers = len(received_df[peer_identifier].unique())
         logger.info(f"Nº of Peers: {num_peers}")
@@ -359,6 +370,8 @@ class Nimlibp2pAnalyzer(Analyzer):
                 logger.warning(shard_violations)
 
         for missing in missing_messages:
+            if issue_dump_location is None:
+                break
             msg_sent_data = self._check_if_msg_has_been_sent(missing, sent_df, peer_identifier)
             for data in msg_sent_data:
                 peer_id = data[0].split("*")[-1]

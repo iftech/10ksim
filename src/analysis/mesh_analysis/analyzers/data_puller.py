@@ -27,16 +27,30 @@ class DataPuller(BaseModel):
     _reader_builder_cls: ClassVar[Type[Reader]]
     _stack_cls: ClassVar[Type[StackAnalysis]]
     _source_type: str
-    _local_folder: Optional[str] = None
+    _local_folder: Optional[Path] = None
     _jobs: PositiveInt = 6
 
-    def with_local(self, folder: str) -> Self:
-        self._local_folder = folder
+    def with_local(self, folder: str | Path) -> Self:
+        self._local_folder = Path(folder)
         self._source_type = "local"
         return self
 
     def is_local(self) -> bool:
         return self._source_type == "local"
+
+    def cache_source(self) -> Optional[dict]:
+        """Identify the files or bounded VictoriaLogs query used by a reliability check."""
+        if self.is_local():
+            folder = self._local_folder.resolve()
+            files = {}
+            for path in folder.glob("*.log"):
+                if path.is_file():
+                    stat = path.stat()
+                    files[path.name] = (stat.st_size, stat.st_mtime_ns)
+            return {"folder": str(folder), "files": files} if files else None
+        if self.kwargs.get("start_time") and self.kwargs.get("end_time"):
+            return {"victoria": self.kwargs}
+        return None
 
     def with_kwargs(self, kwargs: dict) -> Self:
         self.kwargs = kwargs
