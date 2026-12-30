@@ -13,7 +13,7 @@ from src.deployments.core.configs.container import Image
 from src.deployments.core.k8s_rollout import resolved_images
 from src.deployments.core.pod_logs import capture_pod_logs
 from src.deployments.experiments.base_experiment import BaseExperiment
-from src.deployments.libp2p.bridge import Bridge
+from src.deployments.libp2p.bridge import WAN_BANDWIDTH_MBIT, WAN_LATENCY_MS, Bridge
 from src.deployments.libp2p.builders.builders import Libp2pStatefulSetBuilder
 from src.deployments.libp2p.builders.builders import Option as NimLibp2p
 from src.deployments.libp2p.builders.helpers import readiness_probe_metrics
@@ -52,9 +52,10 @@ class ExpConfig(BaseModel):
     connect_to: NonNegativeInt = 10
     """Number of nodes to try to connect to for each node when starting up"""
     bootstrap_nodes: NonNegativeInt = 1
-    network_delay: NonNegativeInt = 0
+    network_delay: NonNegativeInt = WAN_LATENCY_MS
     network_jitter: NonNegativeInt = 0
-    network_bandwidth_mbit: NonNegativeInt = 0  # 0 = uncapped; folded into the netem qdisc
+    network_bandwidth_mbit: NonNegativeInt = WAN_BANDWIDTH_MBIT
+    """Link rate, folded into the netem qdisc; 0 leaves it uncapped."""
     network_loss_pct: float = Field(default=0, ge=0, le=100)  # percent; folded into the netem qdisc
     node_start_delay: NonNegativeInt = 60
     post_publish_dwell: NonNegativeInt = 90
@@ -79,6 +80,23 @@ class ExpConfig(BaseModel):
 
 def bootstrap_dns(namespace: str) -> str:
     return f"{BOOTSTRAP_NAME}.{namespace}.svc.cluster.local"
+
+
+def shaped(builder: Libp2pStatefulSetBuilder, params: ExpConfig) -> Libp2pStatefulSetBuilder:
+    """Adds the netem qdisc if the config shapes the link."""
+    if (
+        params.network_delay
+        or params.network_jitter
+        or params.network_bandwidth_mbit
+        or params.network_loss_pct
+    ):
+        builder = builder.with_network_delay(
+            delay=params.network_delay,
+            jitter=params.network_jitter,
+            rate_mbit=params.network_bandwidth_mbit or None,
+            loss_pct=params.network_loss_pct or None,
+        )
+    return builder
 
 
 def build_nodes(
@@ -111,20 +129,7 @@ def build_nodes(
         builder = builder.with_option(NimLibp2p.service, "nimp2p-service").with_option(
             NimLibp2p.connect_to, params.connect_to
         )
-    if (
-        params.network_delay
-        or params.network_jitter
-        or params.network_bandwidth_mbit
-        or params.network_loss_pct
-    ):
-        builder = builder.with_network_delay(
-            delay=params.network_delay,
-            jitter=params.network_jitter,
-            rate_mbit=params.network_bandwidth_mbit or None,
-            loss_pct=params.network_loss_pct or None,
-        )
-
-    return builder.build()
+    return shaped(builder, params).build()
 
 
 def build_bootstrap_service(namespace: str):
@@ -161,7 +166,7 @@ def build_static_service(namespace: str):
 def build_bootstrap_nodes(namespace: str, params: ExpConfig) -> V1StatefulSet:
     # Every node holds a link to the anchor, so it must accept more than num_relay_nodes.
     # Probe the metrics port (always TCP, unlike the p2p port under quic).
-    return (
+    builder = (
         Libp2pStatefulSetBuilder()
         .with_libp2p_config(
             name=BOOTSTRAP_NAME, namespace=namespace, num_nodes=params.bootstrap_nodes
@@ -180,8 +185,8 @@ def build_bootstrap_nodes(namespace: str, params: ExpConfig) -> V1StatefulSet:
             )
         )
         .with_image(params.bootstrap_image or params.image)
-        .build()
     )
+    return shaped(builder, params).build()
 
 
 async def publish(config, namespace, random_name, requester) -> bool:
