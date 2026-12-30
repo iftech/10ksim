@@ -4,6 +4,7 @@ import csv
 import json
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,10 @@ TOKEN_ENV = "DST_DASHBOARD_TOKEN"
 DATASOURCE = "victoria-metrics"
 LOGS_DATASOURCE = "victoria-logs"
 TIMEOUT_S = 600
+# The dashboard answers a create only once every dataset is fetched and stored.
+CREATE_TIMEOUT_S = (10, 3600)
+SETTLE_POLL_S = 60
+SETTLE_LIMIT_S = 3600
 # The name the run's scraped CSVs share, kept so a fetch writes the same files.
 SCRAPE_LABEL = "scrape_label"
 SCRAPE_INTERVAL = "30s"
@@ -331,6 +336,8 @@ def run_panels(exp: dict, datasets: List[str]) -> List[dict]:
                 "groupBy": "msgId",
                 "value": "pod_name",
                 "orderBy": "sentAt",
+                "groupsFrom": "sent",
+                "groupsOrderBy": "timestamp",
                 "filter": {"pod_name": pods},
             },
             {
@@ -419,13 +426,31 @@ def experiment_body(
     }
 
 
+def logged_messages(run: Path) -> Optional[int]:
+    """Distinct messages in the run's summary CSVs, or None without their message ids."""
+    ids = set()
+    for name in LOG_FIELDS:
+        path = run / SUMMARY / f"{name}.csv"
+        if not path.exists():
+            return None
+        with open(path, newline="") as f:
+            rows = csv.DictReader(f)
+            if "msgId" not in (rows.fieldnames or ()):
+                return None
+            ids.update(row["msgId"] for row in rows)
+    return len(ids)
+
+
 def run_summary(exp: dict, run: Path) -> dict:
     """Delivery and latency as the run's own analysis reports them."""
     summary = {}
     cross = run / CROSS_CHECK
     if cross.exists():
         params = exp.get("params", {})
-        expected = params.get("num_messages", 0) * params.get("num_relay_nodes", 0)
+        messages = logged_messages(run)
+        if messages is None:
+            messages = params.get("num_messages", 0)
+        expected = messages * params.get("num_relay_nodes", 0)
         summary["delivery"] = {"expected": expected} | json.loads(cross.read_text())
     latency = latency_percentiles(run)
     if latency:
@@ -461,13 +486,52 @@ def expected_rows(body: dict, run: Path) -> Dict[str, int]:
     return counts
 
 
-def _existing(title: str, url: str) -> dict:
+def _find(title: str, url: str) -> Optional[dict]:
     response = requests.get(f"{url}/experiments", timeout=TIMEOUT_S)
     response.raise_for_status()
-    found = [e for e in response.json() if e["title"] == title]
-    if not found:
-        raise PublishError(f"`{title}` got a 409 but is not on the dashboard")
-    return found[0]
+    return next((e for e in response.json() if e["title"] == title), None)
+
+
+def _left(title: str, deadline: float) -> float:
+    """Seconds left to wait for `title`; raises once there are none."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise PublishError(
+            f"`{title}` is still being processed after {SETTLE_LIMIT_S} s; "
+            "check it on the dashboard or delete it"
+        )
+    return left
+
+
+def _settled(title: str, url: str) -> Optional[dict]:
+    """The experiment once the dashboard has finished processing it, or None if it removed it."""
+    deadline = time.monotonic() + SETTLE_LIMIT_S
+    experiment = _find(title, url)
+    while experiment is not None and experiment.get("processing"):
+        logger.info(f"`{title}` is still being processed; checking again in {SETTLE_POLL_S} s")
+        time.sleep(min(SETTLE_POLL_S, _left(title, deadline)))
+        response = requests.get(
+            f"{url}/experiments/{experiment['id']}", timeout=min(TIMEOUT_S, _left(title, deadline))
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        experiment = response.json()
+    return experiment
+
+
+def _windows(experiment: dict) -> Dict[str, Tuple[str, ...]]:
+    """Each dataset's time range in UTC; the dashboard returns them without a zone."""
+    return {
+        d["name"]: tuple(_utc(datetime.fromisoformat(d["timeRange"][k])) for k in ("start", "end"))
+        for d in experiment["datasets"]
+    }
+
+
+def _differs(body: dict, experiment: dict) -> List[str]:
+    """Datasets missing on one side, or stored over another time range than `body` asks."""
+    sent, stored = _windows(body), _windows(experiment)
+    return sorted(n for n in sent.keys() | stored.keys() if sent.get(n) != stored.get(n))
 
 
 def _bad_datasets(
@@ -494,14 +558,25 @@ def publish(
 ) -> str:
     """Create the experiment and check every dataset's rows, or check the one already there."""
     headers, title, expected = {"Authorization": f"Bearer {token}"}, body["title"], expected or {}
-    response = requests.post(f"{url}/experiments", json=body, headers=headers, timeout=TIMEOUT_S)
-    if response.status_code == 409:
-        existing = _existing(title, url)
+    try:
+        response = requests.post(
+            f"{url}/experiments", json=body, headers=headers, timeout=CREATE_TIMEOUT_S
+        )
+    except requests.ReadTimeout:
+        logger.warning(f"`{title}` got no answer in {CREATE_TIMEOUT_S[1]} s; waiting for it")
+        response = None
+    if response is None or response.status_code == 409:
+        existing = _settled(title, url)
+        if existing is None:
+            raise PublishError(f"`{title}` failed on the dashboard, which removed it")
+        differs = _differs(body, existing) if response is None else []
+        if differs:
+            raise PublishError(f"`{title}` on the dashboard is not this publish: {differs} differ")
         names = [d["name"] for d in existing["datasets"]]
         missing = [d["name"] for d in body["datasets"] if d["name"] not in names]
         if missing:
             logger.warning(f"`{title}` is already on the dashboard without {missing}; not added")
-        # Never deleted here: it may still be processing, or hold data VM no longer has.
+        # Never deleted here: it may hold data VM no longer has.
         bad = _bad_datasets(existing["id"], names, url, expected)
         if bad:
             raise PublishError(f"`{title}` is already on the dashboard with {bad}")

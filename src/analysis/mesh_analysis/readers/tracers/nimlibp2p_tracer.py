@@ -6,6 +6,7 @@ import pandas as pd
 
 # Project Imports
 from src.analysis.mesh_analysis.readers.tracers.message_tracer import (
+    LogFormat,
     MessageTracer,
     PatternGroup,
     TracePair,
@@ -21,7 +22,14 @@ class Nimlibp2pTracer(MessageTracer):
         self.extra_fields = extra_fields
         return self
 
-    def with_received_pattern_group(self) -> Self:
+    def with_received_pattern_group(self, log_format: LogFormat = "TEXT") -> Self:
+        if log_format == "JSON":
+            return self._with_json_pattern(
+                "received",
+                "Received message",
+                ["msgId", "sentAt", "current", "delayMs"],
+                self._trace_received_in_logs,
+            )
         self.patterns.append(
             PatternGroup(
                 "received",
@@ -39,7 +47,11 @@ class Nimlibp2pTracer(MessageTracer):
         )
         return self
 
-    def with_sent_pattern_group(self) -> Self:
+    def with_sent_pattern_group(self, log_format: LogFormat = "TEXT") -> Self:
+        if log_format == "JSON":
+            return self._with_json_pattern(
+                "sent", "Sent message", ["msgId", "timestamp"], self._trace_sent_in_logs
+            )
         sent_pattern_group = PatternGroup(
             name="sent",
             trace_pairs=[

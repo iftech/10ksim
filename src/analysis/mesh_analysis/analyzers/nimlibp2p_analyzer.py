@@ -1,7 +1,7 @@
 import logging
 import traceback
 from pathlib import Path
-from typing import Iterable, List, Optional, Self
+from typing import Dict, Iterable, List, Optional, Self
 
 import pandas as pd
 import seaborn as sns
@@ -10,7 +10,7 @@ from result import Err, Ok, Result
 
 # Project Imports
 from src.analysis.mesh_analysis.analyzers.analyzer import AnalysisResult, Analyzer, OnFail
-from src.analysis.mesh_analysis.readers.tracers.message_tracer import MessageTracer
+from src.analysis.mesh_analysis.readers.tracers.message_tracer import LogFormat, MessageTracer
 from src.analysis.mesh_analysis.readers.tracers.nimlibp2p_tracer import Nimlibp2pTracer
 from src.analysis.utils import file_utils, path_utils
 
@@ -61,6 +61,13 @@ class Nimlibp2pAnalyzer(Analyzer):
     """
 
     msg_hash_key: str = "msgId"
+    log_format: LogFormat = "TEXT"
+
+    def with_log_format(self, log_format: LogFormat) -> Self:
+        if log_format not in ("TEXT", "JSON"):
+            raise ValueError(f"Unknown log format: {log_format}")
+        self.log_format = log_format
+        return self
 
     def with_ss_check(
         self,
@@ -142,8 +149,8 @@ class Nimlibp2pAnalyzer(Analyzer):
         return (
             Nimlibp2pTracer()
             .with_extra_fields(extra_fields)
-            .with_received_pattern_group()
-            .with_sent_pattern_group()
+            .with_received_pattern_group(log_format=self.log_format)
+            .with_sent_pattern_group(log_format=self.log_format)
         )
 
     def analyze_reliability(
@@ -282,35 +289,28 @@ class Nimlibp2pAnalyzer(Analyzer):
 
         return Ok(None)
 
-    def _merge_dfs(self, dfs: List[List[pd.DataFrame]], has_shard: bool) -> List[pd.DataFrame]:
+    def _merge_dfs(
+        self, dfs: List[Dict[str, List[pd.DataFrame]]], has_shard: bool
+    ) -> List[pd.DataFrame]:
         logger.info("Merging and sorting information")
 
-        received_df = pd.concat(
-            [pd.concat(group["received"], ignore_index=True) for group in dfs],
-            ignore_index=True,
-        )
-        if has_shard:
-            received_df = received_df.assign(
-                shard=received_df["kubernetes.pod_name"].str.extract(r".*-(\d+)-").astype(int)
-            )
-        columns = [self.msg_hash_key, "timestamp"]
-        if has_shard:
-            columns = ["shard"] + columns
-        received_df.set_index(columns, inplace=True)
-        received_df.sort_index(inplace=True)
+        def merge(names: tuple[str, ...]) -> pd.DataFrame:
+            parts = [frame for node in dfs for name in names for frame in node.get(name, [])]
+            merged = pd.concat(parts, ignore_index=True)
+            columns = [self.msg_hash_key, "timestamp"]
+            if has_shard:
+                merged["shard"] = (
+                    merged["kubernetes.pod_name"].str.extract(r".*-(\d+)-").astype(int)
+                )
+                columns.insert(0, "shard")
+            return merged.set_index(columns).sort_index()
 
-        sent_df = pd.concat(
-            [pd.concat(group["sent"], ignore_index=True) for group in dfs],
-            ignore_index=True,
-        )
-        if has_shard:
-            sent_df = sent_df.assign(
-                shard=sent_df["kubernetes.pod_name"].str.extract(r".*-(\d+)-").astype(int)
-            )
-        sent_df.set_index(columns, inplace=True)
-        sent_df.sort_index(inplace=True)
-
-        return [received_df, sent_df]
+        return [
+            merge(
+                ("received", "received_relay", "received_lightpush", "received_legacy_lightpush")
+            ),
+            merge(("sent", "mix sent")),
+        ]
 
     def _has_message_reliability_issues(
         self,
@@ -354,8 +354,7 @@ class Nimlibp2pAnalyzer(Analyzer):
                     case Ok(location_path):
                         data[1].to_csv(location_path)
                     case Err(err):
-                        logger.error(err)
-                        exit(1)
+                        raise OSError(err)
 
         return MessageReliabilityResult(
             all_in_same_shard=not has_shard_violations,

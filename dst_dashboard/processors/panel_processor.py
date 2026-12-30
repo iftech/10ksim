@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -602,25 +602,37 @@ class PanelProcessor(DatasetProcessor):
             series,
         )
 
+    def _groups(self, data: List[Dict[str, Any]], field: str) -> pd.DataFrame:
+        """The rows that have `field`, with it as a string."""
+        df = pd.DataFrame(data)
+        if field not in df:
+            raise ValueError(f"No '{field}' field for the bar chart")
+        df = df.dropna(subset=[field])
+        df[field] = df[field].astype(str)
+        return df
+
     def _transform_to_bar(
-        self, data: List[Dict[str, Any]], panel_config: PanelConfig
+        self,
+        data: List[Dict[str, Any]],
+        panel_config: PanelConfig,
+        other: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        """One bar per groupBy value: distinct `value`s in the group, or its row count."""
+        """A bar per group: its distinct `value`s, or its row count; 0 if it is only in `other`."""
         transform = panel_config.transform
         if not transform.groupBy:
             raise ValueError("Bar requires 'groupBy' in transform")
-        df = pd.DataFrame(data)
-        if transform.groupBy not in df:
-            raise ValueError(f"No '{transform.groupBy}' field for the bar chart")
-        df = df.dropna(subset=[transform.groupBy])
-        df[transform.groupBy] = df[transform.groupBy].astype(str)
-        groups = df.groupby(transform.groupBy)
+        groups = self._groups(data, transform.groupBy).groupby(transform.groupBy)
         heights = groups[transform.value].nunique() if transform.value else groups.size()
-        order = (
-            groups[transform.orderBy].min().sort_values().index
-            if transform.orderBy
-            else heights.index.sort_values()
-        )
+        keys = groups[transform.orderBy].min() if transform.orderBy else heights.index.to_series()
+        if other:
+            rest = self._groups(other, transform.groupBy)
+            rest = rest[~rest[transform.groupBy].isin(heights.index)].groupby(transform.groupBy)
+            if rest.ngroups:
+                field = transform.groupsOrderBy
+                rest_keys = rest[field].min() if field else rest.size().index.to_series()
+                keys = pd.concat([keys, rest_keys])
+                heights = pd.concat([heights, pd.Series(0, index=rest_keys.index)])
+        order = keys.sort_values().index
         series = [
             {
                 "name": panel_config.title,
@@ -655,7 +667,7 @@ class PanelProcessor(DatasetProcessor):
         if df.empty:
             raise ValueError("No values for the band")
         bands = df.groupby("_t")["_v"].quantile([0.05, 0.5, 0.95]).unstack()
-        ms = (bands.index.astype("int64") // 10**6).tolist()
+        ms = bands.index.as_unit("ms").astype("int64").tolist()
         low, median, high = (bands[q].tolist() for q in (0.05, 0.5, 0.95))
         sig = lambda v: float(f"{v:.4g}")
         line = {"type": "line", "symbol": "none", "lineStyle": {"opacity": 0}}
@@ -700,9 +712,16 @@ class PanelProcessor(DatasetProcessor):
         data = self._apply_derive_transformations(dataset, panel_config)
         data = self._apply_filter(data, panel_config)
 
+        other = None
+        if panel_config.transform.groupsFrom:
+            other = self.db.get_dataset(experiment_id, panel_config.transform.groupsFrom)
+            if other is None:
+                raise ValueError(f"Dataset '{panel_config.transform.groupsFrom}' not found")
+            other = self._apply_filter(other, panel_config)
+
         # Route to appropriate transformer based on viz_format
         if viz_format == "echarts":
-            return self._transform_to_echarts(data, panel_config)
+            return self._transform_to_echarts(data, panel_config, other)
         elif viz_format == "plotly":
             # Future: implement Plotly transformer
             raise NotImplementedError("Plotly transformation not yet implemented")
@@ -710,7 +729,10 @@ class PanelProcessor(DatasetProcessor):
             raise ValueError(f"Unsupported visualization format: {viz_format}")
 
     def _transform_to_echarts(
-        self, data: List[Dict[str, Any]], panel_config: PanelConfig
+        self,
+        data: List[Dict[str, Any]],
+        panel_config: PanelConfig,
+        other: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Transform data to ECharts format based on panel type."""
         if panel_config.type == "boxplot":
@@ -721,7 +743,7 @@ class PanelProcessor(DatasetProcessor):
             # TODO: Implement histogram transformation
             raise NotImplementedError("Histogram transformation not yet implemented")
         elif panel_config.type == "bar":
-            return self._transform_to_bar(data, panel_config)
+            return self._transform_to_bar(data, panel_config, other)
         elif panel_config.type == "cdf":
             return self._transform_to_cdf(data, panel_config)
         elif panel_config.type == "band":
