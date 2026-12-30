@@ -51,7 +51,9 @@ function ExperimentPage() {
                     <div className="text-secondary font-mono text-sm uppercase tracking-widest mb-3">
                         {experiment.family}
                     </div>
-                    <h1 className="text-3xl md:text-4xl font-bold mb-4 leading-tight tracking-tight">{experiment.title}</h1>
+                    <h1 className="text-3xl md:text-4xl font-bold mb-4 leading-tight tracking-tight">
+                        {experiment.display_title || experiment.title}
+                    </h1>
                     {experiment.description && (
                         <p className="text-base-content-secondary text-lg font-light max-w-3xl mb-6">
                             {experiment.description}
