@@ -29,6 +29,14 @@ class MessageTracer(BaseModel):
     patterns: List[PatternGroup] = Field(default_factory=list)
     extra_fields: List[str] = Field(default_factory=list)
 
+    def cache_key(self) -> tuple:
+        """Only matching is cached. Converters always run on the matched rows."""
+        groups = [
+            (g.name, g.query, g.fields, [pair.regex for pair in g.trace_pairs])
+            for g in self.patterns
+        ]
+        return type(self).__name__, self.extra_fields, groups
+
     def _with_json_pattern(
         self,
         name: str,

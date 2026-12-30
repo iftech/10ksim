@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from src.analysis.cache import add_cache_arguments
 from src.analysis.mesh_analysis.analyzers.data_puller import DataPuller
 from src.analysis.mesh_analysis.analyzers.gossipsub_priority_queues_analyzer import (
     GossipsubPriorityQueuesAnalyzer,
@@ -63,6 +64,7 @@ def main():
         default=0,
         help="Increase verbosity: -v (info), -vv (debug)",
     )
+    add_cache_arguments(parser)
     args = parser.parse_args()
     init_logger(logging.getLogger(), args.verbosity or 2, None)
 
@@ -86,7 +88,7 @@ def main():
     logger.info(f"Output: {out_dir}")
     logger.info("=" * 60)
     analyzer = (
-        GossipsubPriorityQueuesAnalyzer()
+        GossipsubPriorityQueuesAnalyzer(enable_cache=args.cache, refresh_cache=args.refresh_cache)
         .with_data_puller(DataPuller().with_kwargs(stack))
         .with_dump_analysis_dir(out_dir)
         .with_delay_analysis(

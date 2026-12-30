@@ -10,6 +10,7 @@ import pandas as pd
 from pydantic import NonNegativeInt
 from result import Err, Ok, Result
 
+from src.analysis.cache import AnalysisCache
 from src.analysis.mesh_analysis.readers.builders.victoria_reader_builder import (
     VictoriaReaderBuilder,
 )
@@ -26,8 +27,11 @@ from typing import List
 
 
 class VaclabStackAnalysis(StackAnalysis):
-    def __init__(self, reader_builder: VictoriaReaderBuilder, **kwargs):
+    def __init__(
+        self, reader_builder: VictoriaReaderBuilder, *, cache: AnalysisCache | None = None, **kwargs
+    ):
         super().__init__(reader_builder, **kwargs)
+        self._cache = cache
 
     def get_all_node_dataframes(
         self, stateful_sets: List[str], nodes_per_stateful_set: List[NonNegativeInt], n_jobs: int
@@ -89,7 +93,7 @@ class VaclabStackAnalysis(StackAnalysis):
         self, statefulset_name: str, node_index: int
     ) -> Tuple[str, int, Dict[str, List[pd.DataFrame]]]:
         reader = self._reader_builder.build_with_statefulset(statefulset_name, node_index)
-        data = reader.get_dataframes()
+        data = reader.get_dataframes(cache=self._cache)
         return statefulset_name, node_index, data
 
     def _dump_logs_for_single_node(self, node: str, dump_path: Path) -> Result[Path, None]:
@@ -108,6 +112,11 @@ class VaclabStackAnalysis(StackAnalysis):
             return Err(None)
 
     def get_number_nodes(self, stateful_sets: List[str]) -> List[int]:
+        if self._cache:
+            key = (self._reader_builder.kwargs, stateful_sets)
+            counts = self._cache.load("node-counts", key)
+            if counts is not None:
+                return counts
         num_nodes_per_stateful_set = []
         for stateful_set_prefix in stateful_sets:
             reader = self._reader_builder.build_with_pod_name(
@@ -120,6 +129,8 @@ class VaclabStackAnalysis(StackAnalysis):
                 logger.error(result.err_value)
                 raise ValueError(result.err_value)
 
+        if self._cache and all(num_nodes_per_stateful_set):
+            self._cache.store("node-counts", key, num_nodes_per_stateful_set)
         return num_nodes_per_stateful_set
 
     def dump_node_logs(self, n_jobs: int, identifiers: List[str], dump_path: Path) -> None:
@@ -147,6 +158,6 @@ class VaclabStackAnalysis(StackAnalysis):
 
     def get_pod_logs(self, identifier: str, *, order_by: Optional[str] = None) -> List[str]:
         reader = self._reader_builder.build_with_pod_identifier(identifier, order_by=order_by)
-        data = reader.make_queries()
+        data = reader.make_queries(cache=self._cache)
 
         return data

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import logging
 from importlib import import_module
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
+
+from src.analysis.cache import AnalysisCache, using_cache
 
 if TYPE_CHECKING:
     from src.deployments.experiments.base_experiment import BaseExperiment
@@ -19,7 +22,9 @@ def _invalid_analysis_ref(analysis_ref: Any) -> ValueError:
     )
 
 
-def run_post_analysis(experiment: "BaseExperiment") -> Any:
+def run_post_analysis(
+    experiment: "BaseExperiment", *, enable_cache: bool = False, refresh_cache: bool = False
+) -> Any:
     analysis_ref = getattr(experiment, "post_run_analysis", None)
     if analysis_ref is None:
         logger.info(f"No post-run analysis configured for `{experiment._type}`")
@@ -32,7 +37,12 @@ def run_post_analysis(experiment: "BaseExperiment") -> Any:
 
     try:
         analysis = load_post_run_analysis(analysis_ref)
-        return analysis(experiment)
+        cache = None
+        if (enable_cache or refresh_cache) and getattr(experiment, "output_folder", None):
+            folder = Path(experiment.output_folder) / "analysis_data" / ".cache"
+            cache = AnalysisCache(folder, refresh_cache)
+        with using_cache(cache):
+            return analysis(experiment)
     except Exception:
         logger.exception(
             "Post-run analysis failed for experiment_type=`%s`, analysis_ref=`%s`, "

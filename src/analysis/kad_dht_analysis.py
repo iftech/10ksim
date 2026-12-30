@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import matplotlib.pyplot as plt
 import seaborn as sns
 
+from src.analysis.cache import add_cache_arguments
 from src.analysis.mesh_analysis.analyzers.data_puller import DataPuller
 from src.analysis.mesh_analysis.analyzers.kad_dht_analyzer import KadDHTAnalyzer
 from src.analysis.utils.log_utils import init_logger
@@ -122,6 +123,7 @@ if __name__ == "__main__":
         default="https://vlselect.lab.vac.dev/select/logsql/query",
         help="VictoriaLogs URL.",
     )
+    add_cache_arguments(parser)
     args = parser.parse_args()
 
     stack = {
@@ -144,6 +146,8 @@ if __name__ == "__main__":
 
     log_analyzer = (
         KadDHTAnalyzer(
+            enable_cache=args.cache,
+            refresh_cache=args.refresh_cache,
             dump_analysis_dir="local_data/simulations_data/kad-dht/",
         )
         .with_data_puller(puller)

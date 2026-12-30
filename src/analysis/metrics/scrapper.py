@@ -21,18 +21,22 @@ class Scrapper(BaseModel):
         self._config = config
         self._k8s = kubernetes_manager.KubernetesManager(kube_config) if kube_config else None
 
-    def query_and_dump_metrics(self):
+    def query_and_dump_metrics(self) -> bool:
+        """Dump available metrics and report whether every query was complete."""
         # https://github.com/kubernetes-client/python/blob/master/examples/pod_portforward.py
         # socket.create_connection = self._k8s.create_connection
         # Not needed anymore as we have a public address in the lab
 
         logger.info(f"Querying simulation {self._config.name}")
+        complete = True
         for metric_config in self._config.metrics_to_scrape:
             logger.info(f"Querying metric {metric_config.name}")
             promql = self._create_query(metric_config.query, self._config)
             logger.debug(f"Query: {promql}")
             match scrape_utils.get_query_data(promql):
                 case Ok(data):
+                    if data.get("isPartial") or data.get("warnings"):
+                        complete = False
                     logger.debug(f"Successfully extracted {metric_config.name} data from response")
                     file_location = (
                         self._config.dump_location
@@ -48,8 +52,9 @@ class Scrapper(BaseModel):
                         file_location,
                     )
                 case Err(err):
+                    complete = False
                     logger.error(f"Error in {metric_config.name}. {err}")
-                    continue
+        return complete
 
     def _dump_data(
         self,

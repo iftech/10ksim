@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from src.analysis.cache import current_cache, file_source
 from src.analysis.plotting.discovery.population import plot_curves, plot_heatmap
 from src.analysis.plotting.discovery.resources import plot_resources
 from src.deployments.waku.discovery.client import stable_inventory
@@ -135,11 +136,19 @@ def node_summary(record: dict, curve: list, denominator: int, eligible: bool) ->
 
 
 def _read_samples(path, pods):
+    cache = current_cache.get()
+    source_key = file_source(path.parent, path.name) if cache else None
+    if source_key:
+        cached = cache.load("population", (source_key, pods))
+        if cached is not None:
+            return cached
     samples = {pod: [] for pod in pods}
     with path.open() as source:
         for line in source:
             row = json.loads(line)
             samples[row["pod"]].append(row)
+    if source_key:
+        cache.store("population", (source_key, pods), samples)
     return samples
 
 

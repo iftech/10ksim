@@ -8,6 +8,7 @@ from typing import Dict
 
 from result import Err, Ok, Result
 
+from src.analysis.cache import current_cache
 from src.analysis.utils.time_utils import to_utc_timestamp
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,16 @@ def create_promql(
 
 
 def get_query_data(request: str) -> Result[Dict, str]:
+    cache = current_cache.get()
+    if cache:
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(request).query)
+        if not {"start", "end"} <= params.keys():
+            cache = None
+    if cache:
+        cached = cache.load("metrics", request)
+        if cached is not None:
+            return Ok(cached)
+
     response = urllib.request.urlopen(request, timeout=30)
 
     logger.debug(f"Response: {response.status}")
@@ -42,4 +53,6 @@ def get_query_data(request: str) -> Result[Dict, str]:
     if len(json_response["data"]["result"]) == 0:
         return Err(f"Returned data is empty.")
 
+    if cache and not json_response.get("isPartial") and not json_response.get("warnings"):
+        cache.store("metrics", request, json_response)
     return Ok(json_response)

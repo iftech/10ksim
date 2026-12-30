@@ -2,6 +2,44 @@
 
 This document explains the part of an experiment that happens after the experiment body has run: metadata generation, bridge usage, stack configuration, data pulling, and analyzer execution.
 
+## Repeating a completed analysis
+
+Use the same flags for any run folder with a configured post-run analysis.
+The folder must contain `metadata.json` and the run's usual local artifacts.
+
+```sh
+python -m src.analysis.rerun_post_run --cache path/to/run
+python -m src.analysis.rerun_post_run --refresh-cache path/to/run
+```
+
+The first `--cache` run saves inputs. Subsequent runs reuse matching inputs
+and recalculate checks, tables and plots. Use `--refresh-cache` when logs
+arrive late, metrics are backfilled, or a previous capture was incomplete.
+Omitting both flags keeps the default behavior of reading fresh data.
+The two flags also work with `log_multi_analysis.py`, `scrape.py`,
+`src/analysis/kad_dht_analysis.py` and `src/analysis/gossipsub_priority_queues_analysis.py`.
+Use an explicit end time for repeated Kademlia queries.
+
+| Input | What a cache hit reuses |
+| --- | --- |
+| nim-libp2p and Waku reliability, including scenarios | Verified sent and received CSVs |
+| Connection manager, service discovery, Kademlia, priority queues and other mesh checks | Matching log rows and node counts from bounded queries, or parsed local logs |
+| Cluster metrics, delivery cross-checks and targeted discovery | Successful metric responses for the same query and time window |
+| Population discovery | Samples grouped by pod for each backend |
+| Shadow | Local reliability summaries and verified metric CSVs, skipping the temporary database when all outputs match |
+
+The Python equivalents are `run_post_analysis(experiment, enable_cache=True)`
+and `run_post_analysis(experiment, refresh_cache=True)`. The dispatcher scopes
+the cache to the run so all nested analysis steps can use it. Experiments
+without a post-run hook still skip analysis.
+
+Cached rows and metrics live under `analysis_data/.cache/` for the run, or
+`.cache/` under a standalone analyzer's output folder. Treat them as run data
+when sharing artifacts. Local files are identified by path, size and
+modification time. Use refresh if a file is replaced without changing those.
+The [mesh analysis guide](mesh_analysis/README.md) covers the separate
+reliability summary files. Cache misses and diagnostics may still need lab access.
+
 ## Lifecycle
 
 Experiment behavior lives in `BaseExperiment.run()`.

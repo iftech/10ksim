@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from typing import Iterable, Union
 
+from src.analysis.cache import AnalysisCache, add_cache_arguments, using_cache
 from src.analysis.metrics.config import ScrapeConfig
 from src.analysis.metrics.libp2p import gossipsub_summary
 from src.analysis.metrics.libp2p.plotting import Nimlibp2pScrapePlotData
@@ -32,7 +33,9 @@ def get_nimlibp2p_exps(folder: Union[str, Path]) -> Iterable[dict]:
         yield exp
 
 
-def nimlibp2p_regression_scrape_and_plots(k8s_config: str):
+def nimlibp2p_regression_scrape_and_plots(
+    k8s_config: str, *, enable_cache: bool = False, refresh_cache: bool = False
+):
     folders = [
         # TODO: Put paths here.
     ]
@@ -55,7 +58,11 @@ def nimlibp2p_regression_scrape_and_plots(k8s_config: str):
         )
         scrapes.append(config)
         scrapper = Scrapper(k8s_config, config)
-        scrapper.query_and_dump_metrics()
+        cache = None
+        if enable_cache or refresh_cache:
+            cache = AnalysisCache(config.dump_location / ".cache", refresh_cache)
+        with using_cache(cache):
+            scrapper.query_and_dump_metrics()
 
         # Gossipsub control/efficiency detail (IHAVE/IWANT/GRAFT/PRUNE, duplicate ratio),
         # the same set the Shadow runs report. Cluster counts are noisier run-to-run than
@@ -124,6 +131,7 @@ def parse_args() -> argparse.Namespace:
         help="Set the log level: -v (warnings), -vv (info), -vvv (debug) -vvvv (most verbose)",
     )
 
+    add_cache_arguments(parser)
     return parser.parse_args()
 
 
@@ -131,8 +139,9 @@ def main():
     args = parse_args()
     verbosity = args.verbosity or 2
     init_logger(logging.getLogger(), verbosity, None)
-    params = parse_args()
-    nimlibp2p_regression_scrape_and_plots(params.config)
+    nimlibp2p_regression_scrape_and_plots(
+        args.config, enable_cache=args.cache, refresh_cache=args.refresh_cache
+    )
 
 
 if __name__ == "__main__":

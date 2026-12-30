@@ -88,6 +88,13 @@ def test_cache_disabled_by_default_even_with_existing_summaries(tmp_path, fetch)
     assert fetch.call_count == 2
 
 
+def test_refresh_replaces_the_existing_summary(tmp_path, fetch):
+    check(tmp_path, enable_cache=True)
+    check(tmp_path, refresh_cache=True)
+    check(tmp_path, enable_cache=True)
+    assert fetch.call_count == 2
+
+
 def test_failed_second_write_does_not_cache_partial_results(tmp_path, fetch):
     summary = tmp_path / "summary"
     (summary / "sent.csv").mkdir(parents=True)

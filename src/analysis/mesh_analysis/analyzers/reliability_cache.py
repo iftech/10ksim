@@ -1,6 +1,5 @@
 """Validate and reload a pair of reliability summaries for a completed run."""
 
-import hashlib
 import json
 import logging
 from pathlib import Path
@@ -8,12 +7,9 @@ from typing import Optional
 
 import pandas as pd
 
+from src.analysis.cache import checksum, fingerprint
+
 logger = logging.getLogger(__name__)
-
-
-def _checksum(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def summary_paths(folder: Path) -> tuple[Path, Path]:
@@ -26,13 +22,12 @@ class ReliabilityCache:
         self.paths = summary_paths(folder)
         self.index = index
         # Keep URLs and other potentially private query parameters out of the manifest.
-        key = json.dumps([1, inputs, index], sort_keys=True, default=str)
-        self.key = hashlib.sha256(key.encode()).hexdigest()
+        self.key = fingerprint(inputs, index)
 
     def record(self) -> None:
         """Only mark the pair reusable after both CSV writes succeeded."""
         try:
-            checksums = [_checksum(path) for path in self.paths]
+            checksums = [checksum(path) for path in self.paths]
             self.manifest.write_text(json.dumps({"key": self.key, "checksums": checksums}))
         except OSError as error:
             logger.warning("Could not save reliability cache metadata: %s", error)
@@ -42,7 +37,7 @@ class ReliabilityCache:
             info = json.loads(self.manifest.read_text())
             if not isinstance(info, dict) or info.get("key") != self.key:
                 return None
-            if info.get("checksums") != [_checksum(path) for path in self.paths]:
+            if info.get("checksums") != [checksum(path) for path in self.paths]:
                 logger.warning("Reliability summaries changed, rebuilding both")
                 return None
             frames = [self._read(path) for path in self.paths]

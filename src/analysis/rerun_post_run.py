@@ -9,6 +9,7 @@ from pathlib import Path
 from kubernetes import config
 from kubernetes.client import ApiClient
 
+from src.analysis.cache import add_cache_arguments
 from src.analysis.post_run_analysis import run_post_analysis
 from src.analysis.utils.log_utils import init_logger
 from src.deployments.core.k8s_kubeconfig import set_config_file
@@ -35,6 +36,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", help="Run folders holding a metadata.json")
     parser.add_argument("--config", default=str(Path.home() / ".kube/config"), help="Kube config")
+    add_cache_arguments(parser)
     args = parser.parse_args()
     init_logger(logging.getLogger(), verbosity=1)
     config.load_kube_config(config_file=args.config)
@@ -43,7 +45,9 @@ def main() -> None:
     for arg in args.runs:
         run = Path(arg).resolve()
         logger.info(f"Re-running post-run analysis for {run}")
-        run_post_analysis(rebuild(run, api_client))
+        run_post_analysis(
+            rebuild(run, api_client), enable_cache=args.cache, refresh_cache=args.refresh_cache
+        )
 
 
 if __name__ == "__main__":

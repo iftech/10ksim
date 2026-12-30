@@ -9,6 +9,7 @@ from pydantic import BaseModel, NonNegativeInt
 from result import Err, Ok
 
 # Project Imports
+from src.analysis.cache import current_cache, using_cache
 from src.analysis.mesh_analysis.analyzers.analyzer import AnalysisResult, Analyzer, OnFail
 from src.analysis.mesh_analysis.analyzers.reliability_cache import ReliabilityCache, summary_paths
 from src.analysis.mesh_analysis.readers.tracers.message_tracer import LogFormat, MessageTracer
@@ -62,7 +63,6 @@ class Nimlibp2pAnalyzer(Analyzer):
     """
 
     msg_hash_key: str = "msgId"
-    enable_cache: bool = False
     log_format: LogFormat = "TEXT"
 
     def with_log_format(self, log_format: LogFormat) -> Self:
@@ -212,9 +212,14 @@ class Nimlibp2pAnalyzer(Analyzer):
         peer_identifier: str,
     ) -> MessageReliabilityResult:
         cache = self._reliability_cache(stateful_sets, nodes_per_ss, has_shards, peer_identifier)
-        dfs = cache.load() if cache else None
+        dfs = cache.load() if cache and not current_cache.get().refresh else None
         if dfs is None:
-            nodes = self.data_puller.get_all_node_dataframes(tracer, stateful_sets, nodes_per_ss)
+            # The summary CSVs are already the cache for this fetch. Avoid a second
+            # copy of the same deliveries and always refetch when a summary is invalid.
+            with using_cache(None):
+                nodes = self.data_puller.get_all_node_dataframes(
+                    tracer, stateful_sets, nodes_per_ss
+                )
             pod = "kubernetes.pod_name"
             for groups in nodes:
                 for frames in groups.values():
@@ -282,13 +287,9 @@ class Nimlibp2pAnalyzer(Analyzer):
         has_shards: bool,
         peer_identifier: str,
     ) -> Optional[ReliabilityCache]:
-        if not self.enable_cache or self._dump_analysis_path is None:
+        if current_cache.get() is None or self._dump_analysis_path is None:
             return None
-        try:
-            source = self.data_puller.cache_source()
-        except OSError as error:
-            logger.warning("Cannot identify local logs for caching: %s", error)
-            return None
+        source = self.data_puller.cache_source()
         if source is None:
             return None
         inputs = {

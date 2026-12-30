@@ -8,6 +8,7 @@ import seaborn as sns
 from pydantic import BaseModel, Field, NonNegativeInt, PositiveInt
 
 # Project Imports
+from src.analysis.cache import current_cache, file_source
 from src.analysis.mesh_analysis.readers.builders.victoria_reader_builder import (
     VictoriaReaderBuilder,
 )
@@ -41,13 +42,7 @@ class DataPuller(BaseModel):
     def cache_source(self) -> Optional[dict]:
         """Identify the files or bounded VictoriaLogs query used by a reliability check."""
         if self.is_local():
-            folder = self._local_folder.resolve()
-            files = {}
-            for path in folder.glob("*.log"):
-                if path.is_file():
-                    stat = path.stat()
-                    files[path.name] = (stat.st_size, stat.st_mtime_ns)
-            return {"folder": str(folder), "files": files} if files else None
+            return file_source(self._local_folder, "*.log")
         if self.kwargs.get("start_time") and self.kwargs.get("end_time"):
             return {"victoria": self.kwargs}
         return None
@@ -72,7 +67,8 @@ class DataPuller(BaseModel):
             kwargs=self.kwargs,
             extra_fields=self.kwargs["extra_fields"],
         )
-        return VaclabStackAnalysis(reader_builder)
+        cache = current_cache.get() if self.cache_source() else None
+        return VaclabStackAnalysis(reader_builder, cache=cache)
 
     def get_all_node_dataframes(
         self,
@@ -85,8 +81,10 @@ class DataPuller(BaseModel):
             return stack.get_all_node_dataframes(stateful_sets, nodes_per_ss, self._jobs)
         elif self._source_type == "local":
             reader = FileReader(self._local_folder, tracer, self._jobs)
-            dfs = reader.get_dataframes()
-            return dfs
+            cache = current_cache.get()
+            if cache and (source := self.cache_source()):
+                return reader.get_dataframes(cache=cache, source=source)
+            return reader.get_dataframes()
         raise NotImplementedError()
 
     def get_pod_logs(self, tracer, pod_identifier: str, *, order_by: Optional[str] = None):
