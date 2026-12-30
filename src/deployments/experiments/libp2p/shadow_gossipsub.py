@@ -1,11 +1,13 @@
 # Shadow GossipSub experiment: N nim libp2p peers + 1 publisher inside Shadow on a
 # single k8s pod. See the "Using Shadow at DST" runbook in Notion.
+import asyncio
 import logging
 from typing import ClassVar, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, NonNegativeFloat, NonNegativeInt, PositiveInt
 
 from src.deployments.experiments.base_experiment import BaseExperiment
+from src.deployments.libp2p.bridge import WAN_BANDWIDTH_MBIT, WAN_LATENCY_MS
 from src.deployments.registry import experiment
 from src.deployments.shadow.builders import (
     build_configmap,
@@ -46,8 +48,9 @@ class ExpConfig(BaseModel):
     lsquic_tick_floor_us: NonNegativeInt = 0
     # Per-pod process start stagger (pod-i starts at 5000 + i*jitter ms); 0 = lockstep.
     start_jitter_ms: NonNegativeInt = 0
-    latency_ms: Optional[NonNegativeInt] = None
-    bandwidth_mbit: Optional[PositiveInt] = None
+    latency_ms: Optional[NonNegativeInt] = WAN_LATENCY_MS
+    bandwidth_mbit: Optional[PositiveInt] = WAN_BANDWIDTH_MBIT
+    loss_pct: NonNegativeFloat = 0
     # Peers per /24; 1 = every peer on its own subnet.
     hosts_per_subnet: PositiveInt = 1
     # Job-pod resources, sized for ~10 peers; bump for bigger sims.
@@ -58,6 +61,8 @@ class ExpConfig(BaseModel):
     # Images (explicit tags let old runs be replayed).
     test_node_image: str = "radiken/dst-test-node-shadow:latest"
     shadow_base_image: str = "radiken/dst-shadow-base:latest"
+    # Anchor binary for two-binary node images; unset runs the anchor from test_node_image.
+    bootstrap_image: Optional[str] = None
     node_pin: Optional[str] = "node-05.ih-eu-mda1.misc.vaclab"  # avoid node-01 (control plane)
     pvc_storage: str = "5Gi"  # run PVC for shadow.data/ (~200KB/peer)
     wait_timeout_s: NonNegativeInt = 1800
@@ -100,7 +105,9 @@ class ShadowGossipsubExperiment(BaseExperiment[ExpConfig]):
             start_jitter_ms=cfg.start_jitter_ms,
             latency_ms=cfg.latency_ms,
             bandwidth_mbit=cfg.bandwidth_mbit,
+            loss_pct=cfg.loss_pct,
             hosts_per_subnet=cfg.hosts_per_subnet,
+            bootstrap_binary="./bootstrap" if cfg.bootstrap_image else "./main",
         )
         publisher_config = render_publisher_config(
             num_nodes=cfg.num_nodes,
@@ -123,6 +130,7 @@ class ShadowGossipsubExperiment(BaseExperiment[ExpConfig]):
             pvc_name=pvc_name,
             test_node_image=cfg.test_node_image,
             shadow_base_image=cfg.shadow_base_image,
+            bootstrap_image=cfg.bootstrap_image,
             node_pin=cfg.node_pin,
             cpu_request=cfg.cpu_request,
             cpu_limit=cfg.cpu_limit,
@@ -160,7 +168,8 @@ class ShadowGossipsubExperiment(BaseExperiment[ExpConfig]):
         # Pull output before cleanup deletes the pod.
         logs_dir = self.output_folder / "shadow_logs"
         try:
-            pull_shadow_logs(
+            await asyncio.to_thread(
+                pull_shadow_logs,
                 api_client=self.api_client,
                 namespace=namespace,
                 job_name=job_name,
@@ -172,10 +181,13 @@ class ShadowGossipsubExperiment(BaseExperiment[ExpConfig]):
             self.log_event({"event": "logs_pulled", "dest": str(logs_dir)})
         except Exception as e:
             # don't let a log-pull failure mask the run state
-            logger.error(f"Failed to pull Shadow logs: {e}")
+            logger.exception("Failed to pull Shadow logs")
             self.log_event({"event": "logs_pull_failed", "error": str(e)})
+            # Keep the PVC so shadow.data can still be copied by hand; cleanup skips unknown kinds.
+            pvc_dict["kind"] = "RetainedPersistentVolumeClaim"
+            self.log_event({"event": "pvc_retained", "pvc": pvc_name})
 
         if state == "failed":
-            raise RuntimeError(f"Shadow Job `{namespace}/{job_name}` failed")
+            self.fail_run(f"Shadow Job `{namespace}/{job_name}` failed")
 
         self.log_event("internal_run_finished")

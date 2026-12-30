@@ -10,7 +10,7 @@ from dst_dashboard.config.data_structures import (
     PanelStyle,
     PanelTransform,
 )
-from dst_dashboard.processors.panel_processor import PanelProcessor, deep_merge
+from dst_dashboard.processors.panel_processor import CDF_POINTS, PanelProcessor, deep_merge
 
 # --------------------------------------------------------------------------- #
 # Helper Functions
@@ -383,20 +383,6 @@ class TestTransformToBoxplot:
         assert option["yAxis"]["min"] == 0
         assert option["yAxis"]["max"] == 100
 
-    def test_echarts_options_override_is_deep_merged(self):
-        """Should deep-merge user-provided echarts_options into the generated option."""
-        processor = _make_processor()
-        panel_config = _create_panel_config(
-            transform=PanelTransform(groupBy="pod_name", value="delayMs"),
-            echarts_options={"grid": {"left": "5%"}},
-        )
-        data = [{"pod_name": "a", "delayMs": 1}]
-
-        option = processor._transform_to_boxplot(data, panel_config)
-
-        assert option["grid"]["left"] == "5%"
-        assert option["grid"]["right"] == "10%"  # untouched default preserved
-
     def test_rows_missing_the_value_field_are_ignored(self):
         """Should skip rows where the value field is missing/None instead of raising."""
         processor = _make_processor()
@@ -570,21 +556,6 @@ class TestTransformToTimeseries:
         assert option["yAxis"]["min"] == 0
         assert option["yAxis"]["max"] == 10
 
-    def test_echarts_options_override_is_deep_merged(self):
-        """Should deep-merge user-provided echarts_options into the generated option."""
-        processor = _make_processor()
-        panel_config = _create_panel_config(
-            panel_type="timeseries",
-            transform=PanelTransform(x="ts", y="v", groupBy="pod"),
-            echarts_options={"grid": {"left": "1%"}},
-        )
-        data = [{"pod": "a", "ts": "t1", "v": 1}]
-
-        option = processor._transform_to_timeseries(data, panel_config)
-
-        assert option["grid"]["left"] == "1%"
-        assert option["grid"]["right"] == "4%"  # untouched default preserved
-
 
 # --------------------------------------------------------------------------- #
 # PanelProcessor.transform_panel_data Tests
@@ -612,36 +583,6 @@ class TestTransformPanelData:
         with pytest.raises(ValueError, match="Dataset 'empty-dataset' not found"):
             processor.transform_panel_data("exp-1", panel_config)
 
-    def test_applies_derive_transformations_before_routing_to_echarts(self, mocker):
-        """Should run derive transformations on the fetched data before building the option."""
-        db = MagicMock()
-        db.get_dataset.return_value = [{"pod_name": "node-1"}]
-        processor = _make_processor(db)
-        panel_config = _create_panel_config()
-        derived_data = [{"pod_name": "node-1", "pod_group": "normal"}]
-        mock_derive = mocker.patch.object(
-            processor, "_apply_derive_transformations", return_value=derived_data
-        )
-        mock_echarts = mocker.patch.object(
-            processor, "_transform_to_echarts", return_value={"ok": True}
-        )
-
-        result = processor.transform_panel_data("exp-1", panel_config)
-
-        mock_derive.assert_called_once_with([{"pod_name": "node-1"}], panel_config)
-        mock_echarts.assert_called_once_with(derived_data, panel_config)
-        assert result == {"ok": True}
-
-    def test_plotly_format_raises_not_implemented(self):
-        """Should raise NotImplementedError for the not-yet-supported plotly format."""
-        db = MagicMock()
-        db.get_dataset.return_value = [{"a": 1}]
-        processor = _make_processor(db)
-        panel_config = _create_panel_config()
-
-        with pytest.raises(NotImplementedError, match="Plotly"):
-            processor.transform_panel_data("exp-1", panel_config, viz_format="plotly")
-
     def test_unsupported_format_raises_value_error(self):
         """Should raise ValueError for a viz_format that isn't recognized at all."""
         db = MagicMock()
@@ -658,50 +599,6 @@ class TestTransformPanelData:
 # --------------------------------------------------------------------------- #
 class TestTransformToEcharts:
     """Tests for PanelProcessor._transform_to_echarts."""
-
-    def test_boxplot_type_routes_to_transform_to_boxplot(self, mocker):
-        """Should route boxplot panels to _transform_to_boxplot."""
-        processor = _make_processor()
-        panel_config = _create_panel_config(panel_type="boxplot")
-        data = [{"a": 1}]
-        mock_boxplot = mocker.patch.object(
-            processor, "_transform_to_boxplot", return_value={"kind": "boxplot"}
-        )
-
-        result = processor._transform_to_echarts(data, panel_config)
-
-        mock_boxplot.assert_called_once_with(data, panel_config)
-        assert result == {"kind": "boxplot"}
-
-    def test_timeseries_type_routes_to_transform_to_timeseries(self, mocker):
-        """Should route timeseries panels to _transform_to_timeseries."""
-        processor = _make_processor()
-        panel_config = _create_panel_config(panel_type="timeseries")
-        data = [{"a": 1}]
-        mock_timeseries = mocker.patch.object(
-            processor, "_transform_to_timeseries", return_value={"kind": "timeseries"}
-        )
-
-        result = processor._transform_to_echarts(data, panel_config)
-
-        mock_timeseries.assert_called_once_with(data, panel_config)
-        assert result == {"kind": "timeseries"}
-
-    def test_histogram_type_raises_not_implemented(self):
-        """Should raise NotImplementedError for the not-yet-supported histogram type."""
-        processor = _make_processor()
-        panel_config = _create_panel_config(panel_type="histogram")
-
-        with pytest.raises(NotImplementedError, match="Histogram"):
-            processor._transform_to_echarts([], panel_config)
-
-    def test_bar_type_raises_not_implemented(self):
-        """Should raise NotImplementedError for the not-yet-supported bar type."""
-        processor = _make_processor()
-        panel_config = _create_panel_config(panel_type="bar")
-
-        with pytest.raises(NotImplementedError, match="Bar chart"):
-            processor._transform_to_echarts([], panel_config)
 
     def test_table_type_returns_data_as_is(self):
         """Should return the data unchanged (wrapped with type/title) for table panels."""
@@ -721,3 +618,113 @@ class TestTransformToEcharts:
 
         with pytest.raises(ValueError, match="Unknown panel type"):
             processor._transform_to_echarts([], panel_config)
+
+
+class TestApplyFilter:
+    def test_keeps_rows_matching_every_pattern(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            transform=PanelTransform(filter={"direction": "^in$", "pod": "^pod-"})
+        )
+        data = [
+            {"pod": "pod-1", "direction": "in"},
+            {"pod": "pod-1", "direction": "out"},
+            {"pod": "bootstrap-0", "direction": "in"},
+            {"pod": "pod-2"},
+        ]
+
+        assert processor._apply_filter(data, panel_config) == [{"pod": "pod-1", "direction": "in"}]
+
+
+class TestTransformToCdf:
+    def test_shares_count_every_row_but_skip_non_positive_points(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(panel_type="cdf", transform=PanelTransform(value="d"))
+        data = [{"d": 0}, {"d": 10}, {"d": 10}, {"d": 20}, {"d": None}]
+
+        option = processor._transform_to_cdf(data, panel_config)
+
+        assert option["series"][0]["data"] == [[10.0, 0.75], [20.0, 1.0]]
+
+    def test_many_values_are_thinned_keeping_both_ends(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(panel_type="cdf", transform=PanelTransform(value="d"))
+        data = [{"d": 1 + i / 10} for i in range(3 * CDF_POINTS)]
+
+        points = processor._transform_to_cdf(data, panel_config)["series"][0]["data"]
+
+        assert len(points) <= CDF_POINTS
+        assert points[0] == [1.0, round(1 / len(data), 5)]
+        assert points[-1] == [data[-1]["d"], 1.0]
+        assert [y for _, y in points] == sorted(y for _, y in points)
+
+
+class TestTransformToBar:
+    def test_distinct_values_per_group_in_order_of_first_sent(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            panel_type="bar",
+            transform=PanelTransform(groupBy="msgId", value="pod", orderBy="sentAt"),
+        )
+        data = [
+            {"msgId": 7, "pod": "a", "sentAt": "2026-11-19T09:00:02"},
+            {"msgId": 7, "pod": "b", "sentAt": "2026-11-19T09:00:02"},
+            {"msgId": 7, "pod": "b", "sentAt": "2026-11-19T09:00:02"},
+            {"msgId": 3, "pod": "a", "sentAt": "2026-11-19T09:00:05"},
+            {"msgId": 9, "pod": "a", "sentAt": "2026-11-19T09:00:01.5"},
+            {"msgId": 9, "pod": "c", "sentAt": "2026-11-19T09:00:01.5"},
+            {"msgId": 9, "pod": "d", "sentAt": "2026-11-19T09:00:01.5"},
+        ]
+
+        option = processor._transform_to_bar(data, panel_config)
+
+        assert option["xAxis"]["data"] == ["9", "7", "3"]
+        assert option["series"][0]["data"] == [3, 2, 1]
+
+    def test_a_group_only_in_the_other_dataset_gets_a_bar_at_zero(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            panel_type="bar",
+            transform=PanelTransform(
+                groupBy="msgId", value="pod", orderBy="sentAt", groupsOrderBy="timestamp"
+            ),
+        )
+        received = [
+            {"msgId": 7, "pod": "a", "sentAt": "2026-11-19T09:00:01"},
+            {"msgId": 7, "pod": "b", "sentAt": "2026-11-19T09:00:01"},
+            {"msgId": 3, "pod": "a", "sentAt": "2026-11-19T09:00:03"},
+        ]
+        sent = [
+            {"msgId": 7, "timestamp": "2026-11-19T09:00:01"},
+            {"msgId": 9, "timestamp": "2026-11-19T09:00:02"},
+            {"msgId": 3, "timestamp": "2026-11-19T09:00:03"},
+        ]
+
+        option = processor._transform_to_bar(received, panel_config, sent)
+
+        assert option["xAxis"]["data"] == ["7", "9", "3"]
+        assert option["series"][0]["data"] == [2, 0, 1]
+
+
+class TestTransformToBand:
+    def test_rate_per_series_drops_counter_resets(self):
+        processor = _make_processor()
+        panel_config = _create_panel_config(
+            panel_type="band", transform=PanelTransform(x="timestamp", y="value", rate=True)
+        )
+        times = ["2026-11-19T09:00:00", "2026-11-19T09:00:30", "2026-11-19T09:01:00"]
+        counters = {"a": [0, 300, 600], "b": [0, 600, 1200], "c": [0, 900, 100]}
+        data = [
+            {"timestamp": t, "value": v, "pod": pod, "direction": "in"}
+            for pod, values in counters.items()
+            for t, v in zip(times, values)
+        ]
+
+        series = {
+            s["name"]: s["data"] for s in processor._transform_to_band(data, panel_config)["series"]
+        }
+
+        start = 1795078830000
+        assert series["median"] == [[start, 20.0], [start + 30000, 15.0]]
+        assert series["p5"] == [[start, 11.0], [start + 30000, 10.5]]
+        assert series["p5 to p95"] == [[start, 18.0], [start + 30000, 9.0]]

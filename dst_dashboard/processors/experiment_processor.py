@@ -55,16 +55,12 @@ class ExperimentProcessor(PanelProcessor):
                 self.db.store_dataset(experiment_id, dataset_config.name, data)
                 logger.info(f"Stored {len(data)} rows for dataset '{dataset_config.name}'")
                 return True
-            else:
-                logger.warning(f"No data fetched for dataset '{dataset_config.name}'")
-                # Store empty dataset to mark it as attempted
-                self.db.store_dataset(experiment_id, dataset_config.name, [])
-                return False
+            # Left unstored, so the next reprocess fetches it again.
+            logger.warning(f"No data fetched for dataset '{dataset_config.name}'")
+            return False
 
         except Exception as e:
             logger.error(f"Failed to fetch dataset '{dataset_config.name}': {e}")
-            # Store empty dataset to mark it as processed but failed
-            self.db.store_dataset(experiment_id, dataset_config.name, [])
             return False
 
     def process_experiment_datasets(
@@ -114,18 +110,22 @@ class ExperimentProcessor(PanelProcessor):
         else:
             logger.info(f"Storing new experiment '{experiment_id}' in database")
 
-        self.db.store_experiment(experiment_dict)
+        self.db.store_experiment(experiment_dict | {"processing": True})
+        try:
+            # 2. Process datasets (datasets depend on datasources)
+            dataset_count = self.process_experiment_datasets(experiment)
+            logger.info(
+                f"Processed {dataset_count}/{len(experiment.datasets)} datasets for experiment '{experiment_id}'"
+            )
 
-        # 2. Process datasets (datasets depend on datasources)
-        dataset_count = self.process_experiment_datasets(experiment)
-        logger.info(
-            f"Processed {dataset_count}/{len(experiment.datasets)} datasets for experiment '{experiment_id}'"
-        )
-
-        # 3. Process panels (panels depend on datasets)
-        panel_count = self.process_experiment_panels(experiment)
-        logger.info(
-            f"Processed {panel_count}/{len(experiment.panels)} panels for experiment '{experiment_id}'"
-        )
+            # 3. Process panels (panels depend on datasets)
+            panel_count = self.process_experiment_panels(experiment)
+            logger.info(
+                f"Processed {panel_count}/{len(experiment.panels)} panels for experiment '{experiment_id}'"
+            )
+        finally:
+            # No upsert: the experiment may have been deleted meanwhile.
+            self.db.experiments.update_one({"id": experiment_id}, {"$set": {"processing": False}})
+            experiment.processing = False
 
         return experiment_id

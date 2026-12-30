@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../config';
 import { useInView } from '../hooks/useInView';
-import { buildChartOption } from '../utils/chartOptions';
+import { buildChartOption, withTimeWindow } from '../utils/chartOptions';
 
 const ReactECharts = lazy(() => import('echarts-for-react'));
 
@@ -19,7 +19,7 @@ function ChartSkeleton() {
 // Each panel only knows its own name/title upfront (from the experiment's panel
 // list). The actual chart data + option is fetched independently, in parallel
 // with any other panel, the moment this card scrolls near the viewport.
-function ChartPanel({ experimentId, panelMeta, isDark }) {
+function ChartPanel({ experimentId, panelMeta, isDark, timeWindow }) {
     const [ref, inView] = useInView();
     const [panelData, setPanelData] = useState(null);
     const [error, setError] = useState(null);
@@ -43,14 +43,18 @@ function ChartPanel({ experimentId, panelMeta, isDark }) {
     }, [inView, experimentId, panelMeta.name]);
 
     const option = useMemo(
-        () => (panelData?.option ? buildChartOption(panelData.option, isDark) : null),
-        [panelData, isDark]
+        () =>
+            panelData?.option
+                ? withTimeWindow(buildChartOption(panelData.option, isDark), timeWindow, isDark)
+                : null,
+        [panelData, isDark, timeWindow]
     );
 
     return (
         <div
             ref={ref}
-            className="card bg-base-200 border border-base-100 overflow-hidden hover:ring hover:ring-primary/30 transition-shadow"
+            className={`card bg-base-200 border border-base-100 overflow-hidden hover:ring hover:ring-primary/30 transition-all duration-500 ${inView ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
+                }`}
         >
             <div className="bg-base-100 px-5 py-4 border-b border-base-300">
                 <h3 className="font-mono text-sm uppercase tracking-widest">{panelMeta.title}</h3>

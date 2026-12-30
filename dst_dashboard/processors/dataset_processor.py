@@ -174,12 +174,12 @@ class DatasetProcessor:
 
             # Use specific pattern if provided
             if pattern == "received":
-                tracer = tracer.with_received_pattern_group()
+                tracer = tracer.with_received_pattern_group(log_format="TEXT")
             elif pattern == "sent":
-                tracer = tracer.with_sent_pattern_group()
+                tracer = tracer.with_sent_pattern_group(log_format="TEXT")
             else:
                 # Default to received for message delay analysis
-                tracer = tracer.with_received_pattern_group()
+                tracer = tracer.with_received_pattern_group(log_format="TEXT")
 
             return tracer
         else:
@@ -324,6 +324,8 @@ class DatasetProcessor:
             dataset_config.timeRange.end,
             step_value,
         )
+        # Stored rows are final, so a partial answer must fail instead.
+        promql_url += "&deny_partial_response=1"
 
         logger.debug(f"Prometheus query URL: {promql_url}")
 
