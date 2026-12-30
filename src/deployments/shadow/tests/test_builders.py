@@ -201,6 +201,7 @@ class TestRenderShadowYaml:
         gml = str(graph["inline"])
         assert 'latency "10 ms"' in gml
         assert 'host_bandwidth_up "50 Mbit"' in gml
+        assert 'host_bandwidth_down "1000 Mbit"' in gml
 
     def _graph(self, **kwargs):
         return render_shadow_yaml(num_nodes=3, sim_stop_time_s=180, publisher_start_s=90, **kwargs)[

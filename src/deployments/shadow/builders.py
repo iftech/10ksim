@@ -174,7 +174,8 @@ _SWITCH_LATENCY_MS = 0
 
 def _wan_gml(latency_ms: int, bandwidth_mbit: int, loss_pct: float = 0.0) -> LiteralScalarString:
     """A one-node GML graph with a self-loop, so every host (all on network_node_id 0)
-    sees `latency_ms` one-way delay and `bandwidth_mbit` up/down. Shadow's GML parser
+    sees `latency_ms` one-way delay and `bandwidth_mbit` upload; download stays at the
+    switch rate, as the cluster's netem shapes egress only. Shadow's GML parser
     wants multi-line GML (one attribute per line); return it as a YAML literal block so
     the inline value keeps its newlines."""
     gml = f"""graph [
@@ -182,7 +183,7 @@ def _wan_gml(latency_ms: int, bandwidth_mbit: int, loss_pct: float = 0.0) -> Lit
   node [
     id 0
     host_bandwidth_up "{bandwidth_mbit} Mbit"
-    host_bandwidth_down "{bandwidth_mbit} Mbit"
+    host_bandwidth_down "{max(bandwidth_mbit, _SWITCH_BANDWIDTH_MBIT)} Mbit"
   ]
   edge [
     source 0
