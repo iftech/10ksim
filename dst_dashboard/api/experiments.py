@@ -215,6 +215,8 @@ def update_experiment(
 
     # Store updated experiment in database
     db.store_experiment(experiment.model_dump())
+    if existing.metadata != experiment.metadata:
+        db.delete_replays(experiment_id)
 
     # Reprocess if configuration changed
     if needs_reprocessing:

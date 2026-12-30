@@ -2,9 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../config';
 import { useInView } from '../hooks/useInView';
-import ReplayEngine, { ARR, COL, MESH, PEERS, THR, gradient, ramp } from '../utils/replayEngine';
+import ReplayEngine, { ARR, COL, MESH, PEERS, THR, gradient, missed, ramp } from '../utils/replayEngine';
 
-const COUNT = 60;
 const fmtMs = (v) => (v == null ? '–' : `${Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1)} ms`);
 const f1 = (v) => (v == null ? '–' : Math.round(v * 10) / 10);
 const utc = (ms) => new Date(ms).toISOString().slice(11, 23);
@@ -41,7 +40,7 @@ function nodeRows(n, full) {
     const rows = [
         ['pod', <b>{n.name}</b>],
         ['host', n.host],
-        ['start', `#${n.rank} (${n.third}), ${n.start.toFixed(1)} s`],
+        ['start', `#${n.rank} (${n.third}), ${n.start == null ? 'time not stored' : `${n.start.toFixed(1)} s`}`],
         ['mesh / peers', `${f1(n.mesh)} / ${f1(n.peers)}`],
         ['CPU throttled', n.throttle == null ? '–' : `${f1(n.throttle)}%`],
     ];
@@ -183,8 +182,8 @@ function ReplayView({ data, onWindow }) {
                         <canvas ref={strip} className="block w-full cursor-pointer rounded" style={{ height: 64 }} />
                         <div className="text-xs text-base-content-tertiary min-h-5 mt-1">
                             {snap?.stripHover
-                                ? `msg #${snap.stripHover.i} · ${snap.stripHover.publisherName} · max ${fmtMs(snap.stripHover.max)} · ${snap.stripHover.slow} over 250 ms`
-                                : 'Bar height is the slowest delivery, red bars have receivers over 250 ms.'}
+                                ? `msg #${snap.stripHover.i} · ${snap.stripHover.publisherName} · max ${fmtMs(snap.stripHover.max)} · ${snap.stripHover.slow} over 250 ms${snap.stripHover.missed > 0 ? ` · not logged by ${snap.stripHover.missed} nodes` : ''}`
+                                : 'Bar height is the slowest delivery, red bars have receivers over 250 ms, amber bars have nodes with no delivery in the logs.'}
                         </div>
                         <div className="flex flex-wrap items-center gap-1 mt-1">
                             <button type="button" className="btn btn-xs" onClick={() => engine.current.step(-1)} aria-label="previous message">◀</button>
@@ -195,7 +194,7 @@ function ReplayView({ data, onWindow }) {
                             >
                                 <option value="f">follow clock</option>
                                 {msgs.map((msg, i) => (
-                                    <option key={msg.i} value={i}>msg #{msg.i}{msg.slow ? ` · ${msg.slow} slow` : ''}</option>
+                                    <option key={msg.i} value={i}>msg #{msg.i}{msg.slow ? ` · ${msg.slow} slow` : ''}{missed(data.nodes, msg) > 0 ? ` · ${missed(data.nodes, msg)} not logged` : ''}</option>
                                 ))}
                             </select>
                             <button type="button" className="btn btn-xs" onClick={() => engine.current.step(1)} aria-label="next message">▶</button>
@@ -212,7 +211,7 @@ function ReplayView({ data, onWindow }) {
                                     rows={[
                                         [`msg #${m.i}`, `${utc(data.origin + m.t0)} UTC`],
                                         ['publisher', <button type="button" className="link link-primary" onClick={() => engine.current.pin(m.publisher.p)}>{m.publisher.name}</button>],
-                                        ['delivered', <>{m.n} · max {fmtMs(m.max)} · <span className={m.slow.length ? 'text-error' : ''}>{m.slow.length} over 250 ms</span></>],
+                                        ['deliveries logged', <><span className={m.missed > 0 ? 'text-warning' : ''}>{m.n} of {m.n + m.missed} nodes</span> · max {fmtMs(m.max)} · <span className={m.slow.length ? 'text-error' : ''}>{m.slow.length} over 250 ms</span></>],
                                         ['clock in msg', fmtMs(m.rel)],
                                     ]}
                                 />
@@ -253,17 +252,17 @@ function ReplayView({ data, onWindow }) {
                     </section>
                     <section className="pt-2 border-t border-base-300">
                         <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-base-content-secondary">messages from #</span>
+                            <span className="text-base-content-secondary">window with message #</span>
                             <input
                                 type="number"
                                 min={0}
-                                max={Math.max(0, data.total - 1)}
+                                max={data.total - 1}
                                 value={first}
-                                onChange={(e) => setFirst(Math.max(0, +e.target.value || 0))}
+                                onChange={(e) => setFirst(+e.target.value || 0)}
                                 className="input input-bordered input-xs w-20"
-                                aria-label="first message"
+                                aria-label="a message of the window to load"
                             />
-                            <button type="button" className="btn btn-xs btn-neutral" onClick={() => onWindow(first)}>load {COUNT}</button>
+                            <button type="button" className="btn btn-xs btn-neutral" onClick={() => onWindow(Math.max(0, Math.min(data.total - 1, first)))}>load</button>
                         </div>
                         <p className="text-xs text-base-content-tertiary mt-1">
                             Showing #{msgs[0].i} to #{last} of {data.total} messages. Latency is the receiver's log time minus the publisher's timestamp in the message.
@@ -279,20 +278,19 @@ function ReplayView({ data, onWindow }) {
 // Replays deliveries of one window of messages, from GET /experiments/{id}/replay.
 function ReplaySection({ experimentId }) {
     const [ref, inView] = useInView();
-    const [first, setFirst] = useState(0);
+    const [request, setRequest] = useState({ first: 0 });
     const [data, setData] = useState(null);
     const [error, setError] = useState(null);
 
     useEffect(() => {
         if (!inView) return undefined;
         let cancelled = false;
-        setError(null);
         axios
-            .get(`${API_BASE_URL}/experiments/${experimentId}/replay`, { params: { first, count: COUNT } })
-            .then((res) => { if (!cancelled) setData(res.data); })
+            .get(`${API_BASE_URL}/experiments/${experimentId}/replay`, { params: { first: request.first } })
+            .then((res) => { if (!cancelled) { setData(res.data); setError(null); } })
             .catch((err) => { if (!cancelled) setError(err.response?.data?.detail || err.message); });
         return () => { cancelled = true; };
-    }, [inView, experimentId, first]);
+    }, [inView, experimentId, request]);
 
     return (
         <div ref={ref} className="card bg-base-200 border border-base-100 overflow-hidden">
@@ -300,12 +298,16 @@ function ReplaySection({ experimentId }) {
                 <h3 className="font-mono text-sm uppercase tracking-widest">Message replay</h3>
                 <span className="text-sm text-base-content-secondary">space plays, arrow keys step through messages, r replays one</span>
             </div>
-            {error ? (
-                <div className="alert alert-error text-error-content text-sm m-5">Error: {error}</div>
-            ) : data ? (
-                <ReplayView data={data} onWindow={setFirst} />
+            {error && (
+                <div className="alert alert-error text-error-content text-sm m-5 flex items-center justify-between">
+                    <span>Error: {error}</span>
+                    <button type="button" className="btn btn-xs" onClick={() => setRequest({ ...request })}>retry</button>
+                </div>
+            )}
+            {data ? (
+                <ReplayView data={data} onWindow={(first) => setRequest({ first })} />
             ) : (
-                <div className="animate-pulse m-5 rounded bg-base-300/60" style={{ height: 520 }} />
+                !error && <div className="animate-pulse m-5 rounded bg-base-300/60" style={{ height: 520 }} />
             )}
         </div>
     );

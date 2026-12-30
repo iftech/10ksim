@@ -1,8 +1,9 @@
 // Canvas part of the message replay, ported from the local viewer's delivery mode.
 
 const TW = 450;
+const STALE_S = 90;
 const SLOW_RING = '#ff3b3b';
-export const COL = { none: '#2b332f', unstarted: '#161d1a', pub: '#ffffff', slow: '#ff3b3b', meshLow: '#ef4444', meshMid: '#f59e0b', meshHigh: '#60a5fa' };
+export const COL = { none: '#2b332f', unstarted: '#161d1a', pub: '#ffffff', slow: '#ff3b3b', missed: '#f59e0b', meshLow: '#ef4444', meshMid: '#f59e0b', meshHigh: '#60a5fa' };
 
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const mk = (stops) => stops.map(([v, h]) => [v, hex(h)]);
@@ -13,7 +14,7 @@ export const THR = mk([[0, '#334155'], [5, '#a16207'], [15, '#f97316'], [30, '#f
 const lg = (x) => Math.log1p(x);
 
 export function ramp(stops, v, f = (x) => x) {
-    const fv = f(v);
+    const fv = f(Math.max(v, stops[0][0]));
     for (let i = 1; i < stops.length; i++) {
         const a = f(stops[i - 1][0]);
         const b = f(stops[i][0]);
@@ -41,7 +42,13 @@ function valAt(s, tMs) {
         if (ts[mid] <= t) lo = mid;
         else hi = mid - 1;
     }
-    return s[1][lo];
+    return t - ts[lo] > STALE_S ? null : s[1][lo];
+}
+
+// Nodes with no delivery of the message in the logs, of every node but bootstrap and its publisher.
+export function missed(nodes, m) {
+    const relays = nodes.boot.filter((b) => !b).length;
+    return relays - (m.pub >= 0 && !nodes.boot[m.pub] ? 1 : 0) - m.n;
 }
 
 function gridPlace(list, x0, y0, w, h, tgt) {
@@ -119,8 +126,9 @@ export default class ReplayEngine {
     setData(d) {
         const N = d.nodes.name.length;
         Object.assign(this, { D: d, N, msgs: d.msgs, nodes: d.nodes });
-        this.isBoot = d.nodes.name.map((n) => n.startsWith('bootstrap'));
-        this.order = [...Array(N).keys()].sort((a, b) => d.nodes.start[a] - d.nodes.start[b]);
+        this.isBoot = d.nodes.boot;
+        const at = (p) => d.nodes.start[p] ?? Infinity;
+        this.order = [...Array(N).keys()].sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
         this.startRank = new Int32Array(N);
         this.order.forEach((p, i) => { this.startRank[p] = i; });
         const relays = this.order.filter((p) => !this.isBoot[p]);
@@ -155,10 +163,11 @@ export default class ReplayEngine {
             if (this.msgs[i].t0 - 2 <= this.S.clock) k = i;
             else break;
         }
-        return k >= 0 && this.S.clock - this.msgs[k].t0 < 1100 ? k : -1;
+        return k >= 0 && this.S.clock - this.msgs[k].t0 < Math.max(1100, this.msgEnd(this.msgs[k]) + 1) ? k : -1;
     }
     curMsg() { const k = this.curMsgIdx(); return k >= 0 ? this.msgs[k] : null; }
     thirdName(p) { return this.isBoot[p] ? 'bootstrap' : ['early', 'mid', 'late'][this.third[p]]; }
+    started(p) { const s = this.nodes.start[p]; return s == null || this.S.clock / 1000 >= s; }
     isSlow(m, p) { return m.lat[p] != null && m.lat[p] > this.D.slowMs; }
     range() {
         const { D, msgs } = this;
@@ -167,18 +176,19 @@ export default class ReplayEngine {
 
     // ---------- layout ----------
     layoutStart(tgt, W, H) {
-        const { N, order, nodes } = this;
+        const { order, nodes } = this;
         const pad = 14;
         const lab = 18;
         const bandH = (H - 2 * pad - 3 * lab) / 3;
         const cells = [];
         for (let b = 0; b < 3; b++) {
-            const chunk = order.slice(Math.round((b * N) / 3), Math.round(((b + 1) * N) / 3));
+            const chunk = order.filter((p) => (this.isBoot[p] ? 0 : this.third[p]) === b);
+            if (!chunk.length) continue;
             const y0 = pad + b * (bandH + lab) + lab;
             cells.push(gridPlace(chunk, pad, y0, W - 2 * pad, bandH, tgt));
-            const s0 = nodes.start[chunk[0]];
-            const s1 = nodes.start[chunk[chunk.length - 1]];
-            this.labels.push({ x: pad, y: y0 - 5, text: `${['early', 'mid', 'late'][b]} third by pod start (${s0.toFixed(0)} to ${s1.toFixed(0)} s from first publish)` });
+            const known = chunk.map((p) => nodes.start[p]).filter((v) => v != null);
+            const span = known.length ? `(${known[0].toFixed(0)} to ${known[known.length - 1].toFixed(0)} s from the first message shown)` : '(start times not stored)';
+            this.labels.push({ x: pad, y: y0 - 5, text: `${['early', 'mid', 'late'][b]} third by pod start ${span}` });
         }
         this.nodeR = Math.max(1.6, Math.min(9, ...cells.map((c) => c * 0.3)));
     }
@@ -225,7 +235,7 @@ export default class ReplayEngine {
     colorMode(m) { return this.S.color === 'arrival' && !m ? 'mesh' : this.S.color; }
 
     fillFor(p, m, st) {
-        if (this.S.clock / 1000 < this.nodes.start[p]) return COL.unstarted;
+        if (!this.started(p)) return COL.unstarted;
         const mode = this.colorMode(m);
         if (mode === 'arrival') {
             if (st === 'pub') return COL.pub;
@@ -273,7 +283,7 @@ export default class ReplayEngine {
                 const k = rr * 1.5;
                 ctx.moveTo(x, y - k); ctx.lineTo(x + k, y); ctx.lineTo(x, y + k); ctx.lineTo(x - k, y); ctx.closePath();
             } else ctx.arc(x, y, rr, 0, 2 * Math.PI);
-            if (S.clock / 1000 < this.nodes.start[p]) { ctx.strokeStyle = '#3a4540'; ctx.lineWidth = 1; ctx.stroke(); } else ctx.fill();
+            if (!this.started(p)) { ctx.strokeStyle = '#3a4540'; ctx.lineWidth = 1; ctx.stroke(); } else ctx.fill();
             if (this.isBoot[p]) { ctx.strokeStyle = '#c9d4cf'; ctx.lineWidth = 1; ctx.stroke(); }
         }
         if (m) {
@@ -301,8 +311,9 @@ export default class ReplayEngine {
         const maxSlow = Math.max(1, ...msgs.map((m) => m.slow));
         const k = this.curMsgIdx();
         msgs.forEach((m, i) => {
-            const bh = Math.max(2, (h - 4) * Math.sqrt((m.max || 0) / maxL));
-            g.fillStyle = m.slow ? `rgba(255,59,59,${0.45 + (0.55 * m.slow) / maxSlow})` : '#55615b';
+            const short = missed(this.nodes, m) > 0;
+            const bh = Math.max(short ? 8 : 2, (h - 4) * Math.sqrt((m.max || 0) / maxL));
+            g.fillStyle = m.slow ? `rgba(255,59,59,${0.45 + (0.55 * m.slow) / maxSlow})` : short ? COL.missed : '#55615b';
             g.fillRect(i * bw + 0.5, h - bh, Math.max(1, bw - 1.5), bh);
             if (i === k) { g.strokeStyle = '#7cc4ff'; g.lineWidth = 2; g.strokeRect(i * bw, 1, bw - 0.5, h - 2); }
         });
@@ -372,7 +383,7 @@ export default class ReplayEngine {
         const maxSlow = Math.max(1, ...this.msgs.map((m) => m.slow));
         this.msgs.forEach((m, i) => {
             const th = m.slow ? 8 + (22 * m.slow) / maxSlow : 6;
-            g.fillStyle = i === k ? '#ffffff' : m.slow ? '#ff3b3b' : '#5b6660';
+            g.fillStyle = i === k ? '#ffffff' : m.slow ? '#ff3b3b' : missed(this.nodes, m) > 0 ? COL.missed : '#5b6660';
             g.fillRect(X(m.t0) - 0.75, h - 12 - th, 1.5, th);
         });
         g.fillStyle = '#7cc4ff';
@@ -436,7 +447,16 @@ export default class ReplayEngine {
     }
 
     follow() { this.S.follow = true; this.kick(true); }
-    step(d) { this.pause(); const k = this.curMsgIdx(); this.selectMsg(d < 0 && k < 0 ? 0 : k + d); }
+    step(d) {
+        this.pause();
+        let k = this.curMsgIdx();
+        if (k < 0) {
+            const after = this.msgs.findIndex((m) => m.t0 > this.S.clock);
+            const next = after < 0 ? this.msgs.length : after;
+            k = d > 0 ? next - 1 : next;
+        }
+        this.selectMsg(k + d);
+    }
 
     replayMsg() {
         const k = Math.max(0, this.curMsgIdx());
@@ -516,7 +536,7 @@ export default class ReplayEngine {
         const peers = [];
         const thr = [];
         for (let p = 0; p < this.N; p++) {
-            if (this.S.clock / 1000 >= this.nodes.start[p]) up++;
+            if (this.started(p)) up++;
             const v = this.metric('mesh', p);
             if (v != null) { seen++; if (v < 4) low++; }
             const q = this.metric('peers', p);
@@ -541,13 +561,13 @@ export default class ReplayEngine {
             follow: S.follow,
             sel: S.sel,
             k: this.curMsgIdx(),
-            msg: m && { ...m, rel: S.clock - m.t0, end: this.msgEnd(m), publisher: this.node(m.pub), slow: slow.map((p) => this.node(p)) },
+            msg: m && { ...m, rel: S.clock - m.t0, end: this.msgEnd(m), missed: missed(this.nodes, m), publisher: this.node(m.pub), slow: slow.map((p) => this.node(p)) },
             mode: this.colorMode(m),
             health: this.health(),
             focus: focus >= 0 ? this.node(focus) : null,
             pinned: S.pinned >= 0,
             tip: this.tip && { ...this.tip, node: this.node(this.tip.p) },
-            stripHover: this.stripHover && { ...this.stripHover, publisherName: this.nodes.name[this.stripHover.pub] },
+            stripHover: this.stripHover && { ...this.stripHover, missed: missed(this.nodes, this.stripHover), publisherName: this.nodes.name[this.stripHover.pub] },
         };
     }
 }

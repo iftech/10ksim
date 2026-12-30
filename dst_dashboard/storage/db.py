@@ -96,6 +96,7 @@ class DSTDatabase:
         """Store dataset data via GridFS. Returns the dataset ID."""
         dataset_id = f"{experiment_id}:{dataset_name}"
         self._delete_gridfs_file(self.dataset_fs, dataset_id)
+        self.delete_replays(experiment_id)
         self.dataset_fs.upload_from_stream(
             dataset_id,
             json.dumps(data, default=_json_default).encode("utf-8"),
@@ -144,8 +145,13 @@ class DSTDatabase:
         payload = self._download_gridfs_file(self.panel_fs, panel_id)
         return json.loads(payload) if payload is not None else None
 
+    def dataset_files(self, experiment_id: str) -> List[str]:
+        """Ids of the experiment's stored dataset files; a dataset gets a new one on every store."""
+        docs = self.db["datasets.files"].find({"metadata.experiment_id": experiment_id}, {"_id": 1})
+        return sorted(str(doc["_id"]) for doc in docs)
+
     def delete_replays(self, experiment_id: str) -> None:
-        """Drop the cached replays, which are built from the experiment's datasets."""
+        """Drop the cached replays, which are built from the experiment's datasets and metadata."""
         self._delete_gridfs_files_matching(
             self.panel_fs,
             "panels",
@@ -200,6 +206,7 @@ class DSTDatabase:
     def delete_dataset(self, experiment_id: str, dataset_name: str) -> bool:
         """Delete a dataset."""
         dataset_id = f"{experiment_id}:{dataset_name}"
+        self.delete_replays(experiment_id)
         return self._delete_gridfs_file(self.dataset_fs, dataset_id)
 
     def delete_panel(self, experiment_id: str, panel_name: str) -> bool:

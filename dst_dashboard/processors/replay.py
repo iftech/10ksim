@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+FORMAT = 1  # Part of the cache key: raise it when build_replay's output changes.
 SLOW_MS = 250
 NODE_METRICS = {
     "mesh": "libp2p_gossipsub_peers_per_topic_mesh",
@@ -13,6 +14,8 @@ NODE_METRICS = {
 THROTTLED = "container_cpu_cfs_throttled_periods_total"
 PERIODS = "container_cpu_cfs_periods_total"
 MARKS = ("start_messages", "publisher_messages_finished")
+ROLLOUT = {"start": "nodes_deploy", "finished": "nodes_ready"}
+SCRAPE_MS = 30_000
 
 Rows = List[Dict[str, Any]]
 Series = List[Tuple[float, float]]
@@ -48,20 +51,19 @@ def _throttled(throttled: Dict[str, Series], periods: Dict[str, Series]) -> Dict
 
 
 def _increase(series: Series) -> Series:
-    return [(t, max(v - pv, 0)) for (_, pv), (t, v) in zip(series, series[1:])]
+    """A counter's increase per scrape; its first sample counts from zero."""
+    return series[:1] + [(t, max(v - pv, 0)) for (_, pv), (t, v) in zip(series, series[1:])]
 
 
-def _node_order(metadata: dict, hosts: Dict[str, str]) -> List[str]:
-    """The largest statefulset by ordinal, then the others (bootstrap)."""
-    sets = dict(zip(metadata.get("statefulsets") or [], metadata.get("nodes") or []))
-    main = max(sets, key=sets.get) if sets else ""
-    names = [pod for pod in hosts if pod.rsplit("-", 1)[0] in sets]
+def _is_bootstrap(name: str) -> bool:
+    return "bootstrap" in name
 
-    def key(pod: str):
-        prefix, _, ordinal = pod.rpartition("-")
-        return prefix != main, prefix, int(ordinal) if ordinal.isdigit() else 0
 
-    return sorted(names, key=key)
+def _pods(metadata: dict) -> List[str]:
+    """The run's pods from its statefulsets, bootstrap ones last."""
+    sets = zip(metadata.get("statefulsets") or [], metadata.get("nodes") or [])
+    ordered = sorted(sets, key=lambda entry: _is_bootstrap(entry[0]))
+    return [f"{name}-{i}" for name, count in ordered for i in range(count)]
 
 
 def _messages(sent: Rows, received: Rows, idx: Dict[str, int], first: int, count: int):
@@ -115,20 +117,37 @@ def build_replay(
     sent, received = get_dataset("sent"), get_dataset("received")
     if not sent or not received:
         raise ValueError("The run has no stored sends and deliveries")
-    hosts = {}
-    for row in get_dataset("kube_pod_info") or []:
-        hosts.setdefault(row["pod"], row.get("node"))
-    names = _node_order(metadata, hosts)
+    names = _pods(metadata)
     if not names:
-        raise ValueError("The run has no stored kube_pod_info for its pods")
+        raise ValueError("The run's metadata has no statefulsets and nodes")
     idx = {name: i for i, name in enumerate(names)}
     origin, msgs, window, total = _messages(sent, received, idx, first, count)
 
     rel = lambda ms: round((ms - origin) / 1000, 1)
-    started = {}
-    for row in get_dataset("kube_pod_start_time") or []:
+    complete = metadata.get("results", {}).get("complete", {})
+    span = [_ms(complete[k]) for k in ("start", "end")] if complete else []
+    unchanged = metadata.get("unchanged", {}).get("metrics", {})
+
+    def rows(name: str) -> Rows:
+        """A stored dataset; a metric publish left out as unchanged is its value at every scrape."""
+        same = unchanged.get(name)
+        if same is None or not span:
+            return get_dataset(name) or []
+        stamps = [
+            datetime.fromtimestamp(t / 1000, timezone.utc).isoformat()
+            for t in range(int(span[0]), int(span[1]) + 1, SCRAPE_MS)
+        ]
+        return [
+            {"timestamp": t, "value": same["value"], "pod": pod, **same["labels"]}
+            for pod in names
+            for t in stamps
+        ]
+
+    hosts, started = {}, {}
+    for row in rows("kube_pod_info"):
+        hosts.setdefault(row["pod"], row.get("node"))
+    for row in rows("kube_pod_start_time"):
         started.setdefault(row["pod"], row["value"] * 1000)
-    earliest = min(started.values(), default=origin)
 
     def pack(per: Dict[str, Series]) -> list:
         out = [None] * len(names)
@@ -136,19 +155,16 @@ def build_replay(
             out[idx[pod]] = [[rel(t) for t, _ in series], [round(v, 1) for _, v in series]]
         return out
 
-    metrics = {key: _per_pod(get_dataset(name), idx) for key, name in NODE_METRICS.items()}
+    metrics = {key: _per_pod(rows(name), idx) for key, name in NODE_METRICS.items()}
     metrics["prune"] = {pod: _increase(s) for pod, s in metrics["prune"].items()}
-    throttle = _throttled(
-        _per_pod(get_dataset(THROTTLED), idx), _per_pod(get_dataset(PERIODS), idx)
-    )
-    complete = metadata.get("results", {}).get("complete", {})
+    throttle = _throttled(_per_pod(rows(THROTTLED), idx), _per_pod(rows(PERIODS), idx))
     events = metadata.get("events", [])
     marks = {e["event"]: _ms(e["timestamp"]) - origin for e in events if e.get("event") in MARKS}
     main = names[0].rpartition("-")[0]
-    rollout = [e for e in events if e.get("event") == "deployment" and e.get("name") == main]
-    marks |= {
-        f"nodes_{n}": _ms(e["timestamp"]) - origin for n, e in zip(("deploy", "ready"), rollout)
-    }
+    for e in events:
+        if (e.get("event"), e.get("kind"), e.get("name")) == ("deployment", "StatefulSet", main):
+            if e.get("phase") in ROLLOUT:
+                marks.setdefault(ROLLOUT[e["phase"]], _ms(e["timestamp"]) - origin)
     return {
         "source": "delivery",
         "hops": False,
@@ -158,12 +174,13 @@ def build_replay(
         "first": first,
         "total": total,
         "window": window,
-        "span": [_ms(complete[k]) - origin for k in ("start", "end")] if complete else window,
+        "span": [t - origin for t in span] or window,
         "marks": marks,
         "nodes": {
             "name": names,
             "host": [hosts.get(n) or "?" for n in names],
-            "start": [rel(started.get(n, earliest)) for n in names],
+            "start": [rel(started[n]) if n in started else None for n in names],
+            "boot": [_is_bootstrap(n) for n in names],
         },
         "msgs": msgs,
         "metrics": {key: pack(per) for key, per in metrics.items()} | {"throttle": pack(throttle)},
